@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(native_repo_template LANGUAGES C CXX)
+project(vmf VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -41,7 +41,13 @@ configure_package_config_file(
 	"${CMAKE_CURRENT_BINARY_DIR}/vmf-config.cmake"
 	INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/vmf"
 )
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/vmf-config.cmake"
+write_basic_package_version_file(
+	"${CMAKE_CURRENT_BINARY_DIR}/vmf-config-version.cmake"
+	COMPATIBILITY SameMinorVersion
+)
+install(FILES
+	"${CMAKE_CURRENT_BINARY_DIR}/vmf-config.cmake"
+	"${CMAKE_CURRENT_BINARY_DIR}/vmf-config-version.cmake"
 	DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/vmf")
 install(EXPORT vmf-targets NAMESPACE vmf::
 	DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/vmf")
