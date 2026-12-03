@@ -3,6 +3,7 @@ add_library(vmf STATIC
 	traversal.cpp adapters.cpp payload.cpp payload_bridge.cpp
 	runtime_schema.cpp author.cpp
 	layout.cpp
+	decode.cpp
 )
 add_library(vmf::vmf ALIAS vmf)
 target_include_directories(vmf PUBLIC
