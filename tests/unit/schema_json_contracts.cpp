@@ -99,6 +99,89 @@ TEST(SchemaJson, NestedAuthoringGeneratesControlsAndResolvesNamedReferences)
 	EXPECT_STREQ("", error.related_path);
 }
 
+TEST(SchemaJson, SingleMessageOwnsAnEquivalentPortableSchema)
+{
+	std::string input = message(R"(
+		{"key":"count","number_of_bits":3},
+		{"optional":[{"repeat":{"count_from":"count","maximum":4,
+		  "body":{"key":"ready","type":"bool"}}}]})",
+		",\"message_standard\":\"MIL-STD-6017B\",\"subtype\":0");
+	const std::string wrapped =
+		"{\"format\":\"vmf-schema/1\",\"messages\":[" + input + "]}";
+	json_owner standalone, document;
+	auto options = vmf::schema_json::default_options();
+	vmf::schema_json::error error = {};
+
+	ASSERT_EQ(VMF_OK, load(wrapped, &document));
+	ASSERT_EQ(VMF_OK, vmf::schema_json::load_message(input.data(),
+		input.size(), &options, &standalone.document, &error));
+	input.assign(input.size(), 'x');
+	const auto *actual = vmf_schema_json_schemas(standalone.document);
+	const auto *expected = vmf_schema_json_schemas(document.document);
+
+	ASSERT_EQ(1u, actual->message_count);
+	EXPECT_EQ(0, actual->envelope);
+	EXPECT_EQ(VMF_STANDARD_INHERIT, actual->standard.kind);
+	EXPECT_STREQ("", error.path);
+	EXPECT_STREQ("", error.related_path);
+	const auto *schema = &actual->messages[0];
+	const auto *ready = vmf_schema_find_key(schema, {"ready", 5});
+
+	ASSERT_NE(nullptr, ready);
+	ASSERT_EQ(3u, schema->index_count);
+	EXPECT_EQ(VMF_INDICATOR_GPI, schema->indexes[1].indicator);
+	EXPECT_EQ(1u, ready->number_of_bits);
+	ASSERT_EQ(1u, schema->repeat_count);
+	EXPECT_EQ(VMF_REPEAT_FIELD, schema->repeats[0].kind);
+	EXPECT_EQ(4u, schema->repeats[0].maximum);
+	ASSERT_EQ(1u, schema->repeats[0].count_from.count);
+	EXPECT_EQ(1u, schema->repeats[0].count_from.parts[0]);
+	for (auto profile : {VMF_ENVELOPE_C, VMF_ENVELOPE_D}) {
+		SCOPED_TRACE(profile);
+		vmf_message_id actual_id = {}, expected_id = {};
+
+		ASSERT_EQ(VMF_OK, vmf_schema_message_id_for_profile(actual,
+			schema, profile, &actual_id));
+		ASSERT_EQ(VMF_OK, vmf_schema_message_id_for_profile(expected,
+			&expected->messages[0], profile, &expected_id));
+		EXPECT_TRUE(vmf_message_id_equal(&actual_id, &expected_id));
+	}
+}
+
+TEST(SchemaJson, SingleMessageErrorsUseMessageRelativePaths)
+{
+	const auto options = vmf_schema_json_default_options();
+	vmf_schema_json_error error = {};
+	json_owner owner;
+	struct invalid_message {
+		const char *element;
+		const char *path;
+	};
+	const invalid_message cases[] = {
+		{R"({"optional":{"key":"x","type":"bool","bad/~":0}})",
+			"/elements/0/optional/bad~1~0"},
+		{R"({"key":"x","number_of_bits":"8"})",
+			"/elements/0/number_of_bits"}};
+
+	for (const auto &invalid : cases) {
+		SCOPED_TRACE(invalid.element);
+		const auto input = message(invalid.element);
+
+		EXPECT_EQ(VMF_INVALID_SCHEMA, vmf_schema_json_load_message(
+			input.data(), input.size(), &options, &owner.document,
+			&error));
+		EXPECT_EQ(nullptr, owner.document);
+		EXPECT_EQ(VMF_INVALID_SCHEMA, error.status);
+		EXPECT_STREQ(invalid.path, error.path);
+	}
+	const char truncated[] = "{\"message_number\":";
+
+	EXPECT_EQ(VMF_TRUNCATED, vmf_schema_json_load_message(truncated,
+		sizeof(truncated) - 1, &options, &owner.document, &error));
+	EXPECT_EQ(nullptr, owner.document);
+	EXPECT_NE(SIZE_MAX, error.byte_offset);
+}
+
 TEST(SchemaJson, EmptySetLoadsAndClearsDiagnostics)
 {
 	json_owner owner;
