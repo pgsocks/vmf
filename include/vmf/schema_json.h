@@ -99,6 +99,13 @@ vmf_status vmf_schema_json_load_message(const char *data, size_t size,
 const vmf_schema_set *vmf_schema_json_schemas(
 	const vmf_schema_json_document *document);
 
+/* Resolve a stable authored group/repeat key in a canonical message of
+ * document. Exact match, no allocation. Clear result on failure.
+ */
+vmf_status vmf_schema_json_find_scope(const vmf_schema_json_document *document,
+	const vmf_message_schema *message, vmf_string key,
+	vmf_scope_ref *result);
+
 /* NULL-safe; release all owned memory using the copied allocator. No other
  * thread or codec may still access the owner or any of its schema storage.
  */

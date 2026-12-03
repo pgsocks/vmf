@@ -35,3 +35,5 @@ endif()
 
 target_sources(unit_tests PRIVATE author_contracts.cpp author_headers.c
 	author_consumer.cpp)
+
+target_sources(unit_tests PRIVATE layout_contracts.cpp layout_headers.c)
