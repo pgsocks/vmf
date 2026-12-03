@@ -60,6 +60,12 @@ fields. The core resolves profiles, defaults, scopes and controls for both
 native and JSON callers; JSON is optional. Payload definitions support VMF
 (UMF 2), while envelope inspection supports all documented formats.
 
+VMF 0.1 uses routine precedence when an ordinary message omits priority.
+This means code 7 in B and C and code 0 in D and D1. Explicit raw values
+are interpreted in their selected profile. D and D1 retain their required
+CRITIC/ECP code for UMF 6. Native callers can use
+`vmf_precedence_code` and `vmf_default_precedence` to select these values.
+
 One immutable payload registry can serve compatible B/C/D/D1 envelopes.
 Choose the envelope in codec options; the registry's envelope is an optional
 default. Named payload editions map to the selected header's version codes.
@@ -92,7 +98,7 @@ The shared prefix is `$HOME/.local`; `cmake --install build/no-tests --prefix
 ```cmake
 cmake_minimum_required(VERSION 3.24)
 project(example LANGUAGES C CXX)
-find_package(vmf REQUIRED CONFIG COMPONENTS schema_json header_json)
+find_package(vmf 0.1 REQUIRED CONFIG COMPONENTS schema_json header_json)
 add_executable(example main.c)
 set_property(TARGET example PROPERTY C_STANDARD 11)
 target_link_libraries(example PRIVATE

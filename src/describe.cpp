@@ -116,3 +116,33 @@ vmf_layout vmf_header_layout(uint8_t profile)
 		return {0, 0};
 	}
 }
+
+vmf_status vmf_precedence_code(vmf_envelope_version profile,
+	vmf_precedence meaning, uint8_t *code)
+{
+	if (!code)
+		return VMF_INVALID_ARGUMENT;
+	*code = 0;
+	if (profile < VMF_ENVELOPE_B || profile > VMF_ENVELOPE_D1 ||
+	    meaning < VMF_PRECEDENCE_ROUTINE ||
+	    meaning > VMF_PRECEDENCE_CRITIC_ECP)
+		return VMF_INVALID_ARGUMENT;
+
+	static const uint8_t legacy[] = {7, 6, 5, 4, 2, 255, 255};
+	static const uint8_t modern[] = {0, 1, 2, 3, 255, 4, 5};
+	uint8_t wire = profile <= VMF_ENVELOPE_C ? legacy[meaning] :
+						 modern[meaning];
+	if (wire == 255)
+		return VMF_UNSUPPORTED_SCHEMA_FEATURE;
+	*code = wire;
+	return VMF_OK;
+}
+
+vmf_status vmf_default_precedence(vmf_envelope_version profile,
+	uint8_t user_message_format, uint8_t *code)
+{
+	vmf_precedence meaning = profile >= VMF_ENVELOPE_D &&
+			user_message_format == 6 ? VMF_PRECEDENCE_CRITIC_ECP :
+						   VMF_PRECEDENCE_ROUTINE;
+	return vmf_precedence_code(profile, meaning, code);
+}

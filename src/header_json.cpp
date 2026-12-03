@@ -901,7 +901,6 @@ static bool read_message(conversion *c, yyjson_val *value,
 	yyjson_val *members[14];
 	size_t count = profile == VMF_ENVELOPE_B ? 13 : 14;
 
-	result->precedence = profile <= VMF_ENVELOPE_C ? 2 : 0;
 	if (profile == VMF_ENVELOPE_C)
 		keys[12] = "marking_c";
 	else if (profile == VMF_ENVELOPE_D || profile == VMF_ENVELOPE_D1)
@@ -956,9 +955,9 @@ static bool read_message(conversion *c, yyjson_val *value,
 	if (profile != VMF_ENVELOPE_B &&
 	    !read_security(c, members[13], &result->security))
 		return false;
-	if (!members[5] && profile >= VMF_ENVELOPE_D &&
-	    result->id.user_message_format == 6)
-		result->precedence = 5;
+	if (!members[5])
+		vmf_default_precedence(profile, result->id.user_message_format,
+			&result->precedence);
 	result->has_body = !result->response.present;
 	return true;
 }
@@ -1559,10 +1558,8 @@ vmf_status vmf_header_json_template(vmf_envelope_version profile,
 				      0};
 	for (size_t i = 0; i < count; ++i) {
 		messages[i].id = ids[i];
-		messages[i].precedence =
-		    profile <= VMF_ENVELOPE_C
-			? 2
-			: (ids[i].user_message_format == 6 ? 5 : 0);
+		vmf_default_precedence(profile, ids[i].user_message_format,
+			&messages[i].precedence);
 		messages[i].has_body = true;
 		messages[i].message_size_octets = {count > 1, 0};
 	}
