@@ -44,3 +44,5 @@ if(BUILD_CLI)
 endif()
 
 target_link_libraries(acceptance_steps PRIVATE vmf::vmf)
+
+target_sources(acceptance_steps PRIVATE decode_steps.cpp)
