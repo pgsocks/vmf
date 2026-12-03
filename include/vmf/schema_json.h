@@ -84,6 +84,15 @@ vmf_status vmf_schema_json_load(const char *data, size_t size,
 	const vmf_schema_json_options *options,
 	vmf_schema_json_document **result, vmf_schema_json_error *error);
 
+/* Read one message object from the vmf-schema/1 format. On OK, the result
+ * owns a schema set containing one message with an unspecified envelope and
+ * an inherited registry standard. Diagnostic paths start at the message
+ * object. Arguments, limits, ownership and failure rules match load.
+ */
+vmf_status vmf_schema_json_load_message(const char *data, size_t size,
+	const vmf_schema_json_options *options,
+	vmf_schema_json_document **result, vmf_schema_json_error *error);
+
 /* Borrow the immutable native set. NULL document returns NULL. No allocation.
  * The set and every pointee remain valid until document destruction.
  */

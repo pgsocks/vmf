@@ -1237,6 +1237,36 @@ static bool message(conversion *c, yyjson_val *value,
 	return converted;
 }
 
+static bool allocate_messages(conversion *c, size_t count,
+	vmf_message_schema **items)
+{
+	if (count > c->limits->max_schemas)
+		return fail(c, VMF_LIMIT_EXCEEDED,
+			"schema count limit exceeded");
+	*items = static_cast<vmf_message_schema *>(
+		reserve(c, count, sizeof(**items)));
+	c->messages = static_cast<message_source *>(
+		reserve(c, count, sizeof(*c->messages)));
+	if (count && (!*items || !c->messages))
+		return false;
+	c->document->schemas.messages = *items;
+	c->document->schemas.message_count = count;
+	return true;
+}
+
+static bool convert_message(conversion *c, yyjson_val *value)
+{
+	vmf_message_schema *item;
+
+	if (!allocate_messages(c, 1, &item))
+		return false;
+	c->schema_index = 0;
+	if (!message(c, value, item))
+		return false;
+	c->schema_index = SIZE_MAX;
+	return true;
+}
+
 static bool convert(conversion *c, yyjson_val *value)
 {
 	c->current = value;
@@ -1273,19 +1303,11 @@ static bool convert(conversion *c, yyjson_val *value)
 		!array(c, m[2], &count) ||
 		!standard(c, m[3], m[4], &c->document->schemas.standard))
 		return invalid(c, "invalid schema document");
-	if (count > c->limits->max_schemas)
-		return fail(c, VMF_LIMIT_EXCEEDED,
-			"schema count limit exceeded");
-	vmf_message_schema *items = static_cast<vmf_message_schema *>(
-		reserve(c, count, sizeof(*items)));
+	vmf_message_schema *items;
 
-	c->messages = static_cast<message_source *>(
-		reserve(c, count, sizeof(message_source)));
-	if (count && (!items || !c->messages))
+	if (!allocate_messages(c, count, &items))
 		return false;
 	c->document->schemas.envelope = (vmf_envelope_version)(profile + 1);
-	c->document->schemas.messages = items;
-	c->document->schemas.message_count = count;
 	yyjson_arr_iter iter = yyjson_arr_iter_with(m[2]);
 	yyjson_val *item;
 	size_t i = 0;
@@ -1456,17 +1478,10 @@ static void release_sources(conversion *c)
 	memory_deallocate(&c->document->memory, c->sources);
 }
 
-} /* namespace */
-
-vmf_schema_json_options vmf_schema_json_default_options(void)
-{
-	return {vmf_default_limits(), 16u * 1024 * 1024, 64u * 1024 * 1024,
-		nullptr};
-}
-
-vmf_status vmf_schema_json_load(const char *data, size_t size,
+static vmf_status load(const char *data, size_t size,
 	const vmf_schema_json_options *options,
-	vmf_schema_json_document **result, vmf_schema_json_error *error)
+	vmf_schema_json_document **result, vmf_schema_json_error *error,
+	bool (*convert_root)(conversion *, yyjson_val *))
 {
 	if (result)
 		*result = nullptr;
@@ -1538,7 +1553,8 @@ vmf_status vmf_schema_json_load(const char *data, size_t size,
 		c.schema_index = SIZE_MAX;
 		c.index_position = SIZE_MAX;
 		c.current = yyjson_doc_get_root(json);
-		bool converted = source_tree(&c, json) && convert(&c, c.current);
+		bool converted = source_tree(&c, json) &&
+			convert_root(&c, c.current);
 
 		if (converted)
 			validate(&c);
@@ -1553,6 +1569,28 @@ vmf_status vmf_schema_json_load(const char *data, size_t size,
 	}
 	*result = document;
 	return VMF_OK;
+}
+
+} /* namespace */
+
+vmf_schema_json_options vmf_schema_json_default_options(void)
+{
+	return {vmf_default_limits(), 16u * 1024 * 1024, 64u * 1024 * 1024,
+		nullptr};
+}
+
+vmf_status vmf_schema_json_load(const char *data, size_t size,
+	const vmf_schema_json_options *options,
+	vmf_schema_json_document **result, vmf_schema_json_error *error)
+{
+	return load(data, size, options, result, error, convert);
+}
+
+vmf_status vmf_schema_json_load_message(const char *data, size_t size,
+	const vmf_schema_json_options *options,
+	vmf_schema_json_document **result, vmf_schema_json_error *error)
+{
+	return load(data, size, options, result, error, convert_message);
 }
 
 const vmf_schema_set *vmf_schema_json_schemas(
