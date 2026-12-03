@@ -22,7 +22,7 @@ TEST(HeaderJson, OmittedOptionalPropertiesUseValidProfileDefaults)
 	const auto &fields = vmf::header_json::header(document)->c.fields;
 
 	ASSERT_EQ(1u, fields.message_count);
-	EXPECT_EQ(2u, fields.messages[0].precedence);
+	EXPECT_EQ(7u, fields.messages[0].precedence);
 	EXPECT_FALSE(fields.originator.present);
 	EXPECT_FALSE(fields.header_size_octets.present);
 	EXPECT_FALSE(fields.messages[0].file_name.present);
@@ -115,6 +115,8 @@ TEST(HeaderJson, MinimalTemplatesAreExactAndLoadForEveryProfile)
 			for (size_t i = 0; i < count; ++i) {
 				EXPECT_TRUE(vmf_message_id_equal(
 				    &ids[i], &fields.messages[i].id));
+				EXPECT_EQ(profile <= VMF_ENVELOPE_C ? 7 : 0,
+					fields.messages[i].precedence);
 				EXPECT_EQ(count > 1,
 					  fields.messages[i]
 					      .message_size_octets.present);

@@ -654,6 +654,29 @@ typedef struct vmf_ack_request {
 	bool machine, operator_ack, operator_reply;
 } vmf_ack_request;
 
+/* Semantic handling priority. Some meanings exist only in certain profiles. */
+typedef enum vmf_precedence {
+	VMF_PRECEDENCE_ROUTINE,
+	VMF_PRECEDENCE_PRIORITY,
+	VMF_PRECEDENCE_IMMEDIATE,
+	VMF_PRECEDENCE_FLASH,
+	VMF_PRECEDENCE_EMERGENCY_COMMAND,
+	VMF_PRECEDENCE_FLASH_OVERRIDE,
+	VMF_PRECEDENCE_CRITIC_ECP
+} vmf_precedence;
+
+/* Resolve an explicit profile and semantic precedence to its wire code.
+ * Required output is zeroed on failure. An invalid profile or enum returns
+ * INVALID_ARGUMENT, and a valid meaning absent from the profile returns
+ * UNSUPPORTED_SCHEMA_FEATURE. No allocation or retained references.
+ */
+vmf_status vmf_precedence_code(vmf_envelope_version profile,
+	vmf_precedence meaning, uint8_t *code);
+
+/* Routine by default. D/D1 UMF 6 requires CRITIC/ECP. Same output contract. */
+vmf_status vmf_default_precedence(vmf_envelope_version profile,
+	uint8_t user_message_format, uint8_t *code);
+
 /* Response data carries no user body by itself. RC 1..6 is defined. */
 typedef struct vmf_response {
 	bool present;

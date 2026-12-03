@@ -199,6 +199,18 @@ inline vmf_layout header_layout(uint8_t profile)
 	return ::vmf_header_layout(profile);
 }
 
+inline vmf_status precedence_code(vmf_envelope_version profile,
+	vmf_precedence meaning, uint8_t *code)
+{
+	return ::vmf_precedence_code(profile, meaning, code);
+}
+
+inline vmf_status default_precedence(vmf_envelope_version profile,
+	uint8_t user_message_format, uint8_t *code)
+{
+	return ::vmf_default_precedence(profile, user_message_format, code);
+}
+
 inline vmf_status decoder_create(
 	const vmf_options *options, vmf_decoder **result, vmf_error *error)
 {
