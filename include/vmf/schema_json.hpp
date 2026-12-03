@@ -36,6 +36,13 @@ inline const vmf_schema_set *schemas(const document *owner)
 	return ::vmf_schema_json_schemas(owner);
 }
 
+inline vmf_status find_scope(const document *owner,
+	const vmf_message_schema *message, vmf_string key,
+	vmf_scope_ref *result)
+{
+	return ::vmf_schema_json_find_scope(owner, message, key, result);
+}
+
 inline void destroy(document *owner)
 {
 	::vmf_schema_json_destroy(owner);
