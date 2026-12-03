@@ -39,11 +39,22 @@ enum reply_owner { REPLY_NONE, REPLY_DIRECT, REPLY_PROVIDER };
 
 const vmf_header_fields *fields(const vmf_envelope_event *event);
 vmf_error make_error(vmf_status status);
+vmf_status select_runtime(const vmf_runtime_set *set,
+	const vmf_message_id *id, const vmf_runtime_schema **result);
+vmf_status encoder_create_prepared(const vmf_prepared_schema *prepared,
+	const vmf_allocator *allocator, bool counting, vmf_encoder **result,
+	vmf_error *error);
 
 } /* namespace vmf_internal */
 
+struct vmf_prepared_schema {
+	vmf_internal::configuration config;
+	size_t storage_size;
+};
+
 struct vmf_decoder {
 	vmf_internal::configuration config;
+	vmf_prepared_schema *private_schema;
 	void *storage;
 	uint8_t *header_bytes;
 	void *arena;
@@ -62,6 +73,7 @@ struct vmf_decoder {
 
 struct vmf_encoder {
 	vmf_internal::configuration config;
+	vmf_prepared_schema *private_schema;
 	void *storage;
 	void *managed_storage;
 	uint8_t *header_bytes;

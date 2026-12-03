@@ -8,7 +8,7 @@ static bool has_reference(const vmf_event *event)
 	return event->index || event->scope.kind != VMF_SCOPE_NONE;
 }
 
-static vmf_status select_runtime(const vmf_runtime_set *set,
+vmf_status vmf_internal::select_runtime(const vmf_runtime_set *set,
 	const vmf_message_id *id, const vmf_runtime_schema **result)
 {
 	*result = nullptr;
