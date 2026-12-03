@@ -121,3 +121,32 @@ New authoring rejects all security groups and material, including authentication
 bytes and signed acknowledgments, and rejects unsupported compression. The helper
 does not authenticate messages. Raw envelope inspection and event replay retain
 their separate codec behavior.
+
+## Owning decoded packets
+
+Include `<vmf/decode.h>` for the complete-input helpers. Create a decoder
+for the desired profile and registry, then call `vmf_decode_pdu` with a
+complete packet and explicit collection limits. A shortened envelope uses
+the caller's selected C, D or D1 profile. Call `vmf_inspect_envelope` to
+collect only the header, even for packets with an unregistered body schema.
+Envelope inspection reports the header length in `vmf_decode_error.consumed`.
+
+A successful result owns the logical envelope, a sequence of native events
+and the field data. It can outlive the decoder and registry. Message and
+field positions identify their source descriptors and canonical indexes.
+Field events coalesce chunks and preserve exact bit counts and raw enum or
+scaled codes. The result retains group and absence events and provides the
+complete repeat occurrence path. The library copies each field key once
+per canonical index.
+
+The limits bound retained events and both transient and retained collection
+allocations. An exhausted limit returns `VMF_LIMIT_EXCEEDED`. A failed
+collection publishes no result. Its optional diagnostic reports consumed
+bytes, the codec location and the offending message identity when available.
+Full decode requires an exact packet boundary. Inspect the trailing-input
+flag to distinguish a complete sized packet followed by extra input.
+
+Both operations reset the decoder before and after collection. Use the same
+decoder again after a successful or failed collection. Destroy each owned
+result with `vmf_decoded_pdu_destroy`. With a custom allocator, keep the
+allocator user state live until those results have been released.
