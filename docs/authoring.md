@@ -79,6 +79,44 @@ Normal output uses 64 KiB slices; smaller slices can verify output exhaustion.
 The entry/request match is a bounded linear scan, suitable for configured
 message authoring with modest mapping tables.
 
+## Reuse a schema across events
+
+Use `vmf_prepared_schema_create` with the codec options to validate and
+resolve a registry for one profile and set of limits. An encoder or decoder
+created from the prepared schema owns its mutable state. Call its reset
+function between PDUs to reuse that storage, including after a failed event.
+Keep the immutable registry and prepared schema alive until their codecs
+and author workspaces have been destroyed. Each caller uses its own mutable
+workspace.
+
+```c
+vmf_prepared_schema *prepared = NULL;
+vmf_author_workspace *workspace = NULL;
+vmf_author_result *result = NULL;
+vmf_author_error error;
+vmf_status status = vmf_prepared_schema_create(&options.codec, &prepared, NULL);
+if (status == VMF_OK)
+	status = vmf_author_workspace_create(prepared, &options, &workspace,
+		&error);
+if (status == VMF_OK)
+	status = vmf_author_workspace_encode(workspace, &envelope,
+		fields, field_count, controls, control_count, &result, &error);
+if (status == VMF_OK) {
+	/* Consume the PDU or keep the result independently of workspace reuse. */
+}
+vmf_author_result_destroy(result);
+vmf_author_workspace_destroy(workspace);
+vmf_prepared_schema_destroy(prepared);
+```
+
+Create the workspace once per caller for repeated authoring. It reuses one
+encoder for both measurement and emission and indexes assignments and group
+membership once per event. Duplicate errors refer to the original input
+positions. The authoring budget covers mutable workspace allocations and
+the result under construction. Prepared schema storage and any prior results
+belong to their respective owners. A result retains a copy of the allocator
+callbacks, whose user state must survive until the result is released.
+
 New authoring rejects all security groups and material, including authentication
 bytes and signed acknowledgments, and rejects unsupported compression. The helper
 does not authenticate messages. Raw envelope inspection and event replay retain

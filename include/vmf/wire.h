@@ -950,6 +950,7 @@ typedef struct vmf_encode_reply {
 
 typedef struct vmf_decoder vmf_decoder;
 typedef struct vmf_encoder vmf_encoder;
+typedef struct vmf_prepared_schema vmf_prepared_schema;
 
 /* Both callbacks or neither. allocate must return max_align_t-aligned memory
  * or NULL; deallocate receives only non-NULL successful allocations. user is
@@ -985,6 +986,27 @@ typedef struct vmf_options {
  * or a different supported envelope is desired.
  */
 vmf_options vmf_options_for_schemas(const vmf_schema_set *schemas);
+
+/* Prepare immutable schema metadata and check codec storage limits once.
+ * Options and allocator callbacks are copied. The canonical registry and
+ * allocator user state must outlive the prepared object and its codecs.
+ * Result is mandatory and cleared on failure; error is optional.
+ */
+vmf_status vmf_prepared_schema_create(const vmf_options *options,
+	vmf_prepared_schema **result, vmf_error *error);
+
+/* NULL-safe. Destroy borrowed codecs before destroying the prepared object. */
+void vmf_prepared_schema_destroy(vmf_prepared_schema *prepared);
+
+/* Allocate mutable codec state and borrow prepared metadata through destroy.
+ * Independent codecs can use the same prepared object concurrently if the
+ * allocator callbacks permit it. Result and errors follow ordinary create.
+ */
+vmf_status vmf_decoder_create_prepared(const vmf_prepared_schema *prepared,
+	vmf_decoder **result, vmf_error *error);
+vmf_status vmf_encoder_create_prepared(const vmf_prepared_schema *prepared,
+	bool counting_only, vmf_encoder **result, vmf_error *error);
+
 vmf_status vmf_decoder_create(
 	const vmf_options *options, vmf_decoder **result, vmf_error *error);
 vmf_status vmf_encoder_create(const vmf_options *options, bool counting_only,

@@ -1,7 +1,9 @@
 #include <vmf/author.h>
+#include "codec.hpp"
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 
 namespace
 {
@@ -595,6 +597,21 @@ struct vmf_author_result {
 	size_t control_count;
 };
 
+struct author_entry {
+	const vmf_author_address *address;
+	size_t ordinal;
+	vmf_group_id group;
+};
+
+struct vmf_author_workspace {
+	vmf_author_options options;
+	budget memory;
+	vmf_encoder *encoder;
+	author_entry *entries;
+	size_t capacity;
+	size_t used;
+};
+
 namespace
 {
 struct author_run {
@@ -605,7 +622,122 @@ struct author_run {
 	size_t control_count;
 	vmf_author_result *result;
 	vmf_author_error *error;
+	vmf_author_workspace *workspace;
+	const vmf_message_schema *const *bindings;
+	const author_entry *groups;
+	size_t group_count;
 };
+
+int path_order(const vmf_author_address *a, const vmf_author_address *b)
+{
+	size_t count = a->path_count < b->path_count ?
+		a->path_count : b->path_count;
+
+	for (size_t i = 0; i < count; ++i) {
+		const auto *x = &a->path[i];
+		const auto *y = &b->path[i];
+
+		if (x->id != y->id)
+			return x->id < y->id ? -1 : 1;
+		if (x->occurrence != y->occurrence)
+			return x->occurrence < y->occurrence ? -1 : 1;
+	}
+	return (a->path_count > b->path_count) -
+		(a->path_count < b->path_count);
+}
+
+int entry_order(const author_entry &a, const author_entry &b)
+{
+	const auto *x = a.address;
+	const auto *y = b.address;
+
+	if (x->descriptor_index != y->descriptor_index)
+		return x->descriptor_index < y->descriptor_index ? -1 : 1;
+	if (a.group != b.group)
+		return a.group < b.group ? -1 : 1;
+	if (!a.group) {
+		uintptr_t ix = reinterpret_cast<uintptr_t>(x->index);
+		uintptr_t iy = reinterpret_cast<uintptr_t>(y->index);
+
+		if (ix != iy)
+			return ix < iy ? -1 : 1;
+		if (x->scope.kind != y->scope.kind)
+			return x->scope.kind < y->scope.kind ? -1 : 1;
+		if (x->scope.id != y->scope.id)
+			return x->scope.id < y->scope.id ? -1 : 1;
+	}
+	return path_order(x, y);
+}
+
+bool entry_before(const author_entry &a, const author_entry &b)
+{
+	int order = entry_order(a, b);
+
+	return order < 0 || (order == 0 && a.ordinal < b.ordinal);
+}
+
+/* Heapsort uses the workspace array as its entire scratch storage. */
+void sift_entries(author_entry *entries, size_t count, size_t root)
+{
+	while (root < count / 2) {
+		size_t child = root * 2 + 1;
+
+		if (child + 1 < count &&
+			entry_before(entries[child], entries[child + 1]))
+			++child;
+		if (!entry_before(entries[root], entries[child]))
+			break;
+		author_entry previous = entries[root];
+
+		entries[root] = entries[child];
+		entries[child] = previous;
+		root = child;
+	}
+}
+
+void sort_entries(author_entry *entries, size_t count)
+{
+	for (size_t i = count / 2; i > 0; --i)
+		sift_entries(entries, count, i - 1);
+	for (size_t i = count; i > 1; --i) {
+		author_entry root = entries[0];
+
+		entries[0] = entries[i - 1];
+		entries[i - 1] = root;
+		sift_entries(entries, i - 1, 0);
+	}
+}
+
+const author_entry *lower_entry(const author_entry *entries, size_t count,
+	const author_entry &key)
+{
+	size_t first = 0, last = count;
+
+	while (first < last) {
+		size_t middle = first + (last - first) / 2;
+
+		if (entry_order(entries[middle], key) < 0)
+			first = middle + 1;
+		else
+			last = middle;
+	}
+	return first == count ? nullptr : entries + first;
+}
+
+bool unique_entries(author_run *run, const author_entry *entries,
+	size_t count, bool control)
+{
+	const author_entry *duplicate = nullptr;
+
+	for (size_t i = 1; i < count; ++i)
+		if ((!duplicate || entries[i].ordinal < duplicate->ordinal) &&
+			entry_order(entries[i - 1], entries[i]) == 0)
+			duplicate = &entries[i];
+	if (duplicate)
+		address_error(run->error, duplicate->address, control,
+			duplicate->ordinal, VMF_INVALID_ARGUMENT);
+	return !duplicate;
+}
 
 vmf_author_address request_address(const vmf_encode_request *request)
 {
@@ -624,6 +756,14 @@ bool same_message_prefix(const vmf_author_address *request,
 
 bool infer_group(const author_run *run, const vmf_author_address *request)
 {
+	if (run->workspace) {
+		author_entry key = {request, 0, request->scope.id};
+		const auto *entry = lower_entry(run->groups, run->group_count,
+			key);
+
+		return entry && entry->group == key.group &&
+			same_message_prefix(request, entry->address);
+	}
 	for (size_t i = 0; i < run->field_count; ++i) {
 		const auto *address = &run->fields[i].address;
 
@@ -649,6 +789,30 @@ bool infer_group(const author_run *run, const vmf_author_address *request)
 	return false;
 }
 
+size_t find_entry(const author_run *run, const vmf_author_address *address,
+	bool control)
+{
+	size_t count = control ? run->control_count : run->field_count;
+
+	if (run->workspace && count) {
+		const author_entry *entries = run->workspace->entries +
+			(control ? run->field_count : 0);
+		author_entry key = {address, 0, 0};
+		const auto *entry = lower_entry(entries, count, key);
+
+		return entry && entry_order(*entry, key) == 0 ?
+			entry->ordinal : SIZE_MAX;
+	}
+	for (size_t i = 0; i < count; ++i) {
+		const auto *candidate = control ? &run->controls[i].address :
+			&run->fields[i].address;
+
+		if (address_equal(address, candidate))
+			return i;
+	}
+	return SIZE_MAX;
+}
+
 vmf_event_action provide(void *user, const vmf_encode_request *request,
 	vmf_encode_reply *reply)
 {
@@ -657,10 +821,10 @@ vmf_event_action provide(void *user, const vmf_encode_request *request,
 
 	*reply = {};
 	reply->kind = request->kind;
+	size_t i = find_entry(run, &address, !request->index);
+
 	if (request->index) {
-		for (size_t i = 0; i < run->field_count; ++i) {
-			if (!address_equal(&address, &run->fields[i].address))
-				continue;
+		if (i != SIZE_MAX) {
 			address_error(run->error, &address, false, i, VMF_OK);
 			if (request->kind == VMF_ENCODE_REQUEST_PRESENCE)
 				reply->as.present = true;
@@ -675,11 +839,9 @@ vmf_event_action provide(void *user, const vmf_encode_request *request,
 			return VMF_EVENT_CONTINUE;
 		}
 	} else {
-		for (size_t i = 0; i < run->control_count; ++i) {
+		if (i != SIZE_MAX) {
 			const auto *control = &run->controls[i];
 
-			if (!address_equal(&address, &control->address))
-				continue;
 			address_error(run->error, &address, true, i, VMF_OK);
 			if (request->kind == VMF_ENCODE_REQUEST_PRESENCE)
 				reply->as.present = control->as.present;
@@ -697,6 +859,49 @@ vmf_event_action provide(void *user, const vmf_encode_request *request,
 	address_error(run->error, &address, !request->index, SIZE_MAX,
 		VMF_LENGTH_REQUIRED);
 	return VMF_EVENT_ABORT;
+}
+
+vmf_status check_descriptor(const author_run *run,
+	const vmf_header_fields *header, const vmf_author_address *address)
+{
+	size_t slot = address->descriptor_index;
+
+	if (slot >= header->message_count || !header->messages[slot].has_body)
+		return VMF_INVALID_ARGUMENT;
+	if (run->bindings)
+		return run->bindings[slot] == address->schema ?
+			VMF_OK : VMF_INVALID_ARGUMENT;
+	vmf_message_id id = {};
+	const auto *codec = &run->options->codec;
+	vmf_status status = vmf_schema_message_id_for_profile(codec->schemas,
+		address->schema, codec->profile, &id);
+
+	if (status == VMF_OK && !vmf_message_id_equal(&id,
+		&header->messages[slot].id))
+		return VMF_INVALID_ARGUMENT;
+	return status;
+}
+
+vmf_status bind_descriptors(const vmf_runtime_set *set,
+	const vmf_header_fields *header, const vmf_message_schema **bindings,
+	vmf_author_error *error)
+{
+	for (size_t i = 0; i < header->message_count; ++i) {
+		const auto *message = &header->messages[i];
+
+		if (!message->has_body)
+			continue;
+		const vmf_runtime_schema *schema = nullptr;
+		vmf_status status = vmf_internal::select_runtime(set,
+			&message->id, &schema);
+
+		if (status != VMF_OK) {
+			error->descriptor_index = i;
+			return status;
+		}
+		bindings[i] = schema->source;
+	}
+	return VMF_OK;
 }
 
 vmf_status validate_entries(author_run *run, const vmf_header_fields *header)
@@ -718,23 +923,9 @@ vmf_status validate_entries(author_run *run, const vmf_header_fields *header)
 				run->options->codec.limits.max_field_bits)
 				status = VMF_LIMIT_EXCEEDED;
 		}
-		if (status == VMF_OK &&
-			(address->descriptor_index >= header->message_count ||
-			 !header->messages[address->descriptor_index].has_body))
-			status = VMF_INVALID_ARGUMENT;
-		if (status == VMF_OK) {
-			vmf_message_id id = {};
-
-			status = vmf_schema_message_id_for_profile(set,
-				address->schema, run->options->codec.profile, &id);
-			const auto *message =
-				&header->messages[address->descriptor_index];
-
-			if (status == VMF_OK &&
-				!vmf_message_id_equal(&id, &message->id))
-				status = VMF_INVALID_ARGUMENT;
-		}
 		if (status == VMF_OK)
+			status = check_descriptor(run, header, address);
+		if (status == VMF_OK && !run->workspace)
 			for (size_t j = 0; j < i; ++j)
 				if (address_equal(address,
 					&run->fields[j].address)) {
@@ -756,23 +947,9 @@ vmf_status validate_entries(author_run *run, const vmf_header_fields *header)
 			control->as.repeat_count >
 				run->options->codec.limits.max_repetitions)
 			status = VMF_LIMIT_EXCEEDED;
-		if (status == VMF_OK &&
-			(address->descriptor_index >= header->message_count ||
-			 !header->messages[address->descriptor_index].has_body))
-			status = VMF_INVALID_ARGUMENT;
-		if (status == VMF_OK) {
-			vmf_message_id id = {};
-
-			status = vmf_schema_message_id_for_profile(set,
-				address->schema, run->options->codec.profile, &id);
-			const auto *message =
-				&header->messages[address->descriptor_index];
-
-			if (status == VMF_OK &&
-				!vmf_message_id_equal(&id, &message->id))
-				status = VMF_INVALID_ARGUMENT;
-		}
 		if (status == VMF_OK)
+			status = check_descriptor(run, header, address);
+		if (status == VMF_OK && !run->workspace)
 			for (size_t j = 0; j < i; ++j)
 				if (address_equal(address,
 					&run->controls[j].address)) {
@@ -787,12 +964,112 @@ vmf_status validate_entries(author_run *run, const vmf_header_fields *header)
 	return VMF_OK;
 }
 
+vmf_group_path control_groups(const author_run *run,
+	const vmf_author_control *control)
+{
+	if (control->kind == VMF_ENCODE_REQUEST_PRESENCE &&
+		!control->as.present)
+		return {};
+	vmf_scope_info info = {};
+	const auto *address = &control->address;
+
+	if (vmf_schema_scope_info(run->options->codec.schemas,
+		address->schema, address->scope, &info) != VMF_OK ||
+		!info.controller)
+		return {};
+	return info.controller->group_code;
+}
+
+vmf_status reserve_entries(vmf_author_workspace *workspace, size_t count)
+{
+	if (count <= workspace->capacity)
+		return VMF_OK;
+	if (count > SIZE_MAX / sizeof(author_entry))
+		return VMF_LIMIT_EXCEEDED;
+	budget_deallocate(&workspace->memory, workspace->entries);
+	workspace->capacity = 0;
+	workspace->entries = static_cast<author_entry *>(budget_allocate(
+		&workspace->memory, count * sizeof(author_entry)));
+	if (!workspace->entries)
+		return workspace->memory.exceeded ? VMF_LIMIT_EXCEEDED :
+			VMF_OUT_OF_MEMORY;
+	workspace->capacity = count;
+	return VMF_OK;
+}
+
+vmf_status index_entries(author_run *run)
+{
+	if (run->field_count > SIZE_MAX - run->control_count)
+		return VMF_LIMIT_EXCEEDED;
+	size_t size = run->field_count + run->control_count;
+	size_t group_end = size;
+
+	for (size_t i = 0; i < size; ++i) {
+		const vmf_author_control *control = i < run->field_count ?
+			nullptr : &run->controls[i - run->field_count];
+		size_t count = i < run->field_count ?
+			run->fields[i].address.index->group_code.count :
+			control_groups(run, control).count;
+
+		if (count > SIZE_MAX - group_end)
+			return VMF_LIMIT_EXCEEDED;
+		group_end += count;
+	}
+	if (!size)
+		return VMF_OK;
+	vmf_status status = reserve_entries(run->workspace, group_end);
+
+	if (status != VMF_OK)
+		return status;
+	author_entry *entries = run->workspace->entries;
+	author_entry *groups = entries + size;
+	size_t used = 0;
+	run->workspace->used = group_end;
+
+	for (size_t i = 0; i < run->field_count; ++i) {
+		const auto *address = &run->fields[i].address;
+		vmf_group_path path = address->index->group_code;
+
+		entries[i] = {address, i, 0};
+		for (size_t j = 0; j < path.count; ++j)
+			groups[used++] = {address, i, path.parts[j]};
+	}
+	author_entry *controls = entries + run->field_count;
+
+	for (size_t i = 0; i < run->control_count; ++i) {
+		const auto *control = &run->controls[i];
+		const auto *address = &control->address;
+		vmf_group_path path = control_groups(run, control);
+
+		controls[i] = {address, i, 0};
+		for (size_t j = 0; j < path.count; ++j)
+			groups[used++] = {address, i, path.parts[j]};
+	}
+	sort_entries(entries, run->field_count);
+	sort_entries(controls, run->control_count);
+	if (!unique_entries(run, entries, run->field_count, false) ||
+		!unique_entries(run, controls, run->control_count, true))
+		return VMF_INVALID_ARGUMENT;
+	sort_entries(groups, used);
+	run->groups = groups;
+	run->group_count = used;
+	return VMF_OK;
+}
+
 vmf_status run_pass(author_run *run, const vmf_options *options,
 	const vmf_envelope_event *envelope, bool counting)
 {
-	vmf_encoder *encoder = nullptr;
-	auto status = vmf_encoder_create(options, counting, &encoder,
-		&run->error->codec);
+	vmf_encoder *encoder = run->workspace ? run->workspace->encoder :
+		nullptr;
+	vmf_status status = VMF_OK;
+
+	if (encoder) {
+		vmf_encoder_reset(encoder);
+		encoder->counting = counting;
+	} else {
+		status = vmf_encoder_create(options, counting, &encoder,
+			&run->error->codec);
+	}
 
 	if (status == VMF_OK)
 		status = vmf_encoder_begin_pdu(encoder, envelope);
@@ -840,7 +1117,10 @@ vmf_status run_pass(author_run *run, const vmf_options *options,
 	} else if (encoder) {
 		run->error->codec = vmf_encoder_error(encoder);
 	}
-	vmf_encoder_destroy(encoder);
+	if (run->workspace)
+		vmf_encoder_reset(encoder);
+	else
+		vmf_encoder_destroy(encoder);
 	if (run->result->memory.exceeded)
 		status = VMF_LIMIT_EXCEEDED;
 	return status;
@@ -1060,7 +1340,8 @@ vmf_status vmf_author_encode(const vmf_author_options *options,
 	}
 	if (status == VMF_OK) {
 		author_run run = {options, fields, field_count, controls,
-			control_count, created, error};
+			control_count, created, error, nullptr, nullptr,
+			nullptr, 0};
 
 		const auto *native = header_fields(&header,
 			options->codec.profile);
@@ -1080,6 +1361,137 @@ vmf_status vmf_author_encode(const vmf_author_options *options,
 	}
 	error->status = status;
 	return status;
+}
+
+vmf_status vmf_author_workspace_create(const vmf_prepared_schema *prepared,
+	const vmf_author_options *options, vmf_author_workspace **result,
+	vmf_author_error *error)
+{
+	vmf_author_error local;
+
+	if (!error)
+		error = &local;
+	initialize_error(error);
+	if (result)
+		*result = nullptr;
+	if (!result || !prepared || !prepared->config.schemas || !options ||
+		!options->output_slice_bytes) {
+		error->status = VMF_INVALID_ARGUMENT;
+		return error->status;
+	}
+	if (options->max_working_bytes < sizeof(vmf_author_workspace)) {
+		error->status = VMF_LIMIT_EXCEEDED;
+		return error->status;
+	}
+	vmf_allocator allocator = prepared->config.allocator;
+	void *memory = allocator.allocate(allocator.user,
+		sizeof(vmf_author_workspace));
+
+	if (!memory) {
+		error->status = VMF_OUT_OF_MEMORY;
+		return error->status;
+	}
+	if (reinterpret_cast<uintptr_t>(memory) % alignof(std::max_align_t)) {
+		allocator.deallocate(allocator.user, memory);
+		error->status = VMF_INVALID_ARGUMENT;
+		return error->status;
+	}
+	auto *workspace = new (memory) vmf_author_workspace{};
+
+	workspace->memory = {allocator, sizeof(*workspace),
+		options->max_working_bytes, false};
+	workspace->options = {{prepared->config.profile,
+			prepared->config.limits, prepared->config.schemas,
+			&workspace->memory.allocator},
+		options->max_working_bytes, options->output_slice_bytes,
+		options->max_entries};
+	vmf_allocator bounded = {budget_allocate, budget_deallocate,
+		&workspace->memory};
+	vmf_status status = vmf_internal::encoder_create_prepared(prepared,
+		&bounded, true, &workspace->encoder, &error->codec);
+
+	if (status == VMF_OK)
+		*result = workspace;
+	else {
+		if (workspace->memory.exceeded)
+			status = VMF_LIMIT_EXCEEDED;
+		vmf_author_workspace_destroy(workspace);
+	}
+	error->status = status;
+	return status;
+}
+
+vmf_status vmf_author_workspace_encode(vmf_author_workspace *workspace,
+	const vmf_envelope_event *envelope, const vmf_author_field *fields,
+	size_t field_count, const vmf_author_control *controls,
+	size_t control_count, vmf_author_result **result,
+	vmf_author_error *error)
+{
+	vmf_author_error local;
+
+	if (!error)
+		error = &local;
+	initialize_error(error);
+	if (result)
+		*result = nullptr;
+	if (!result || !workspace || (!fields && field_count) ||
+		(!controls && control_count)) {
+		error->status = VMF_INVALID_ARGUMENT;
+		return error->status;
+	}
+	const auto *options = &workspace->options;
+
+	if (field_count > options->max_entries ||
+		control_count > options->max_entries) {
+		error->status = VMF_LIMIT_EXCEEDED;
+		return error->status;
+	}
+	vmf_header header = {};
+	vmf_status status = validate_envelope(options, envelope, &header,
+		error);
+	const vmf_message_schema *bindings[16] = {};
+	author_run run = {options, fields, field_count, controls, control_count,
+		nullptr, error, workspace, bindings, nullptr, 0};
+	const auto *native = header_fields(&header, options->codec.profile);
+
+	workspace->memory.exceeded = false;
+	if (status == VMF_OK)
+		status = bind_descriptors(&workspace->encoder->config.resolved,
+			native, bindings, error);
+	if (status == VMF_OK)
+		status = validate_entries(&run, native);
+	if (status == VMF_OK)
+		status = index_entries(&run);
+	if (status == VMF_OK) {
+		vmf_author_options budgeted = *options;
+
+		budgeted.max_working_bytes -= workspace->memory.live;
+		status = initialize_result(&budgeted, &run.result);
+	}
+	if (status == VMF_OK)
+		status = encode_pdu(&run, envelope, &header);
+	if (status == VMF_OK) {
+		*result = run.result;
+		initialize_error(error);
+	} else {
+		vmf_author_result_destroy(run.result);
+	}
+	for (size_t i = 0; i < workspace->used; ++i)
+		workspace->entries[i] = {};
+	workspace->used = 0;
+	error->status = status;
+	return status;
+}
+
+void vmf_author_workspace_destroy(vmf_author_workspace *workspace)
+{
+	if (!workspace)
+		return;
+	vmf_allocator allocator = workspace->memory.allocator;
+
+	vmf_encoder_destroy(workspace->encoder);
+	budget_deallocate(&workspace->memory, workspace->entries);
+	allocator.deallocate(allocator.user, workspace);
 }
 
 const uint8_t *vmf_author_result_data(const vmf_author_result *result)

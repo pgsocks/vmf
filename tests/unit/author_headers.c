@@ -37,5 +37,29 @@ int vmf_author_c_consumer(void)
 
 	vmf_author_result_destroy(result);
 	vmf_author_result_destroy(NULL);
+	vmf_prepared_schema *prepared = NULL;
+	vmf_author_workspace *workspace = NULL;
+	vmf_decoder *decoder = NULL;
+	vmf_encoder *encoder = NULL;
+
+	result = NULL;
+	success = success &&
+		vmf_prepared_schema_create(&options.codec, &prepared, NULL) ==
+			VMF_OK &&
+		vmf_decoder_create_prepared(prepared, &decoder, NULL) ==
+			VMF_OK &&
+		vmf_encoder_create_prepared(prepared, true, &encoder, NULL) ==
+			VMF_OK &&
+		vmf_author_workspace_create(prepared, &options, &workspace,
+			&error) == VMF_OK &&
+		vmf_author_workspace_encode(workspace, &source.envelope,
+			fields, 4, NULL, 0, &result, &error) == VMF_OK;
+	vmf_author_workspace_destroy(workspace);
+	vmf_decoder_destroy(decoder);
+	vmf_encoder_destroy(encoder);
+	vmf_prepared_schema_destroy(prepared);
+	success = success && vmf_author_result_size(result) ==
+		measured.pdu_octets;
+	vmf_author_result_destroy(result);
 	return success;
 }

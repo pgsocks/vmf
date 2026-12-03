@@ -149,28 +149,62 @@ vmf_options vmf_options_for_schemas(const vmf_schema_set *schemas)
 	return options;
 }
 
-vmf_status vmf_decoder_create(
-	const vmf_options *options, vmf_decoder **result, vmf_error *error)
+vmf_status vmf_prepared_schema_create(const vmf_options *options,
+	vmf_prepared_schema **result, vmf_error *error)
 {
 	if (result)
 		*result = nullptr;
 	if (error)
 		*error = make_error(VMF_OK);
-	if (!result) {
+	configuration config = {};
+	size_t payload_size = 0, storage_size = 0;
+	vmf_status status = result ? configure(options, &config, &payload_size,
+		&storage_size, error) : VMF_INVALID_ARGUMENT;
+
+	if (status == VMF_OK) {
+		void *memory = config.allocator.allocate(
+			config.allocator.user, sizeof(vmf_prepared_schema));
+
+		if (memory && aligned(memory)) {
+			*result = new (memory) vmf_prepared_schema{
+				config, storage_size};
+			return VMF_OK;
+		}
+		status = memory ? VMF_INVALID_ARGUMENT : VMF_OUT_OF_MEMORY;
+		if (memory)
+			config.allocator.deallocate(config.allocator.user,
+				memory);
+		destroy_normalized_set(&config.resolved, &config.allocator);
+	}
+	if (error)
+		error->status = status;
+	return status;
+}
+
+void vmf_prepared_schema_destroy(vmf_prepared_schema *prepared)
+{
+	if (!prepared)
+		return;
+	vmf_allocator allocator = prepared->config.allocator;
+
+	destroy_normalized_set(&prepared->config.resolved, &allocator);
+	allocator.deallocate(allocator.user, prepared);
+}
+
+vmf_status vmf_decoder_create_prepared(const vmf_prepared_schema *prepared,
+	vmf_decoder **result, vmf_error *error)
+{
+	if (result)
+		*result = nullptr;
+	if (error)
+		*error = make_error(VMF_OK);
+	if (!result || !prepared) {
 		if (error)
 			error->status = VMF_INVALID_ARGUMENT;
 		return VMF_INVALID_ARGUMENT;
 	}
-	configuration config = {};
-	size_t payload_size = 0, storage_size = 0;
-	vmf_status status = configure(
-		options, &config, &payload_size, &storage_size, error);
-
-	if (status != VMF_OK) {
-		if (error)
-			error->status = status;
-		return status;
-	}
+	configuration config = prepared->config;
+	vmf_status status = VMF_OK;
 	void *memory = config.allocator.allocate(
 		config.allocator.user, sizeof(vmf_decoder));
 
@@ -179,7 +213,6 @@ vmf_status vmf_decoder_create(
 	else if (!aligned(memory))
 		status = VMF_INVALID_ARGUMENT;
 	if (status != VMF_OK) {
-		destroy_normalized_set(&config.resolved, &config.allocator);
 		if (memory)
 			config.allocator.deallocate(
 				config.allocator.user, memory);
@@ -190,7 +223,8 @@ vmf_status vmf_decoder_create(
 	vmf_decoder *decoder = new (memory) vmf_decoder{};
 
 	decoder->config = config;
-	status = allocate_storage(&config, storage_size, &decoder->storage,
+	status = allocate_storage(&config, prepared->storage_size,
+		&decoder->storage,
 		&decoder->header_bytes, &decoder->arena, &decoder->payload);
 	if (status != VMF_OK) {
 		vmf_decoder_destroy(decoder);
@@ -203,28 +237,24 @@ vmf_status vmf_decoder_create(
 	return VMF_OK;
 }
 
-vmf_status vmf_encoder_create(const vmf_options *options, bool counting,
-	vmf_encoder **result, vmf_error *error)
+vmf_status vmf_internal::encoder_create_prepared(
+	const vmf_prepared_schema *prepared, const vmf_allocator *allocator,
+	bool counting, vmf_encoder **result, vmf_error *error)
 {
 	if (result)
 		*result = nullptr;
 	if (error)
 		*error = make_error(VMF_OK);
-	if (!result) {
+	if (!result || !prepared) {
 		if (error)
 			error->status = VMF_INVALID_ARGUMENT;
 		return VMF_INVALID_ARGUMENT;
 	}
-	configuration config = {};
-	size_t payload_size = 0, storage_size = 0;
-	vmf_status status = configure(
-		options, &config, &payload_size, &storage_size, error);
+	configuration config = prepared->config;
+	vmf_status status = VMF_OK;
 
-	if (status != VMF_OK) {
-		if (error)
-			error->status = status;
-		return status;
-	}
+	if (allocator)
+		config.allocator = *allocator;
 	void *memory = config.allocator.allocate(
 		config.allocator.user, sizeof(vmf_encoder));
 
@@ -233,7 +263,6 @@ vmf_status vmf_encoder_create(const vmf_options *options, bool counting,
 	else if (!aligned(memory))
 		status = VMF_INVALID_ARGUMENT;
 	if (status != VMF_OK) {
-		destroy_normalized_set(&config.resolved, &config.allocator);
 		if (memory)
 			config.allocator.deallocate(
 				config.allocator.user, memory);
@@ -245,7 +274,8 @@ vmf_status vmf_encoder_create(const vmf_options *options, bool counting,
 
 	encoder->config = config;
 	encoder->counting = counting;
-	status = allocate_storage(&config, storage_size, &encoder->storage,
+	status = allocate_storage(&config, prepared->storage_size,
+		&encoder->storage,
 		&encoder->header_bytes, &encoder->arena, &encoder->payload);
 	if (status == VMF_OK)
 		status = allocate_managed_storage(encoder);
@@ -260,16 +290,62 @@ vmf_status vmf_encoder_create(const vmf_options *options, bool counting,
 	return VMF_OK;
 }
 
+vmf_status vmf_encoder_create_prepared(const vmf_prepared_schema *prepared,
+	bool counting, vmf_encoder **result, vmf_error *error)
+{
+	return encoder_create_prepared(prepared, nullptr, counting, result,
+		error);
+}
+
+vmf_status vmf_decoder_create(const vmf_options *options, vmf_decoder **result,
+	vmf_error *error)
+{
+	if (!result)
+		return vmf_decoder_create_prepared(nullptr, result, error);
+	*result = nullptr;
+	vmf_prepared_schema *prepared = nullptr;
+	vmf_status status = vmf_prepared_schema_create(options, &prepared,
+		error);
+
+	if (status == VMF_OK)
+		status = vmf_decoder_create_prepared(prepared, result, error);
+	if (status == VMF_OK)
+		(*result)->private_schema = prepared;
+	else
+		vmf_prepared_schema_destroy(prepared);
+	return status;
+}
+
+vmf_status vmf_encoder_create(const vmf_options *options, bool counting,
+	vmf_encoder **result, vmf_error *error)
+{
+	if (!result)
+		return vmf_encoder_create_prepared(nullptr, counting, result,
+			error);
+	*result = nullptr;
+	vmf_prepared_schema *prepared = nullptr;
+	vmf_status status = vmf_prepared_schema_create(options, &prepared,
+		error);
+
+	if (status == VMF_OK)
+		status = vmf_encoder_create_prepared(prepared, counting, result,
+			error);
+	if (status == VMF_OK)
+		(*result)->private_schema = prepared;
+	else
+		vmf_prepared_schema_destroy(prepared);
+	return status;
+}
+
 void vmf_decoder_destroy(vmf_decoder *decoder)
 {
 	if (!decoder)
 		return;
 	vmf_allocator allocator = decoder->config.allocator;
 
-	destroy_normalized_set(&decoder->config.resolved, &allocator);
-
 	if (decoder->storage)
 		allocator.deallocate(allocator.user, decoder->storage);
+	vmf_prepared_schema_destroy(decoder->private_schema);
 	allocator.deallocate(allocator.user, decoder);
 }
 
@@ -279,12 +355,11 @@ void vmf_encoder_destroy(vmf_encoder *encoder)
 		return;
 	vmf_allocator allocator = encoder->config.allocator;
 
-	destroy_normalized_set(&encoder->config.resolved, &allocator);
-
 	if (encoder->storage)
 		allocator.deallocate(allocator.user, encoder->storage);
 	if (encoder->managed_storage)
 		allocator.deallocate(allocator.user, encoder->managed_storage);
+	vmf_prepared_schema_destroy(encoder->private_schema);
 	allocator.deallocate(allocator.user, encoder);
 }
 
