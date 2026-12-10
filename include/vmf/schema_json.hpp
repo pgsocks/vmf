@@ -24,9 +24,23 @@ inline vmf_status load(const char *data, size_t size, const options *config,
 	return ::vmf_schema_json_load(data, size, config, result, diagnostic);
 }
 
+inline vmf_status load_message(const char *data, size_t size,
+	const options *config, document **result, error *diagnostic)
+{
+	return ::vmf_schema_json_load_message(
+		data, size, config, result, diagnostic);
+}
+
 inline const vmf_schema_set *schemas(const document *owner)
 {
 	return ::vmf_schema_json_schemas(owner);
+}
+
+inline vmf_status find_scope(const document *owner,
+	const vmf_message_schema *message, vmf_string key,
+	vmf_scope_ref *result)
+{
+	return ::vmf_schema_json_find_scope(owner, message, key, result);
 }
 
 inline void destroy(document *owner)

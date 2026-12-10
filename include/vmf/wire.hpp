@@ -99,8 +99,14 @@ using deallocate = ::vmf_deallocate;
 using event_handler = ::vmf_event_handler;
 using allocator = ::vmf_allocator;
 using options = ::vmf_options;
+using prepared_schema = ::vmf_prepared_schema;
 using event_action = ::vmf_event_action;
 using measurement = ::vmf_measurement;
+
+inline layout decoder_state_layout(const limits *bounds)
+{
+	return vmf_decoder_state_layout(bounds);
+}
 
 inline vmf_limits default_limits(void)
 {
@@ -199,6 +205,37 @@ inline vmf_layout header_layout(uint8_t profile)
 	return ::vmf_header_layout(profile);
 }
 
+inline vmf_status precedence_code(vmf_envelope_version profile,
+	vmf_precedence meaning, uint8_t *code)
+{
+	return ::vmf_precedence_code(profile, meaning, code);
+}
+
+inline vmf_status default_precedence(vmf_envelope_version profile,
+	uint8_t user_message_format, uint8_t *code)
+{
+	return ::vmf_default_precedence(profile, user_message_format, code);
+}
+
+inline vmf_status prepared_schema_create(const vmf_options *options,
+	vmf_prepared_schema **result, vmf_error *error = nullptr)
+{
+	return ::vmf_prepared_schema_create(options, result, error);
+}
+inline void prepared_schema_destroy(vmf_prepared_schema *prepared)
+{
+	::vmf_prepared_schema_destroy(prepared);
+}
+inline vmf_status decoder_create_prepared(const vmf_prepared_schema *prepared,
+	vmf_decoder **result, vmf_error *error = nullptr)
+{
+	return ::vmf_decoder_create_prepared(prepared, result, error);
+}
+inline vmf_status encoder_create_prepared(const vmf_prepared_schema *prepared,
+	bool counting, vmf_encoder **result, vmf_error *error = nullptr)
+{
+	return ::vmf_encoder_create_prepared(prepared, counting, result, error);
+}
 inline vmf_status decoder_create(
 	const vmf_options *options, vmf_decoder **result, vmf_error *error)
 {

@@ -24,6 +24,16 @@ int vmf_schema_json_c_consumer(void)
 
 	vmf_schema_json_destroy(document);
 
+	const char standalone[] =
+		"{\"message_number\":\"K01.1\",\"elements\":[]}";
+	if (vmf_schema_json_load_message(standalone, sizeof(standalone) - 1,
+		&options, &document, &error) != VMF_OK)
+		return 0;
+	set = vmf_schema_json_schemas(document);
+	valid = valid && set != NULL && set->message_count == 1 &&
+		set->envelope == 0 && error.path[0] == 0;
+	vmf_schema_json_destroy(document);
+
 	vmf_schema_json_destroy(NULL);
 	return valid && options.max_json_bytes == 16u * 1024u * 1024u &&
 	       options.max_memory_bytes == 64u * 1024u * 1024u &&

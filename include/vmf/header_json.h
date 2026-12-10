@@ -105,8 +105,8 @@ vmf_status vmf_header_json_serialize(vmf_envelope_version profile,
 /* Generate a minimal valid full-header template for 1..16 exact identities.
  * ids/options/result mandatory. No standard version or identity is inferred.
  * Unsupported profile/identity combinations are rejected by core validation.
- * Defaults: operation/classification zero, retransmit false, precedence 2
- * for B/C, zero for D/D1, except identity UMF 6 uses precedence 5 in D/D1.
+ * Defaults: operation/classification zero, retransmit false, and the
+ * profile-specific priority from vmf_default_precedence.
  * Multiple descriptors explicitly include zero header/message sizes for later
  * complete-PDU authoring. Optional properties and size values are omitted
  * otherwise. Output/status/lifetime contracts follow serialize.

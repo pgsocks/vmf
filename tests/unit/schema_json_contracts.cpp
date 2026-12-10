@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 #include <vmf/schema_json.hpp>
+#include <vmf/layout.h>
+#include <vmf/author.h>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
@@ -97,6 +99,89 @@ TEST(SchemaJson, NestedAuthoringGeneratesControlsAndResolvesNamedReferences)
 	EXPECT_EQ(1u, schema->repeats[0].count_from.parts[0]);
 	EXPECT_STREQ("", error.path);
 	EXPECT_STREQ("", error.related_path);
+}
+
+TEST(SchemaJson, SingleMessageOwnsAnEquivalentPortableSchema)
+{
+	std::string input = message(R"(
+		{"key":"count","number_of_bits":3},
+		{"optional":[{"repeat":{"count_from":"count","maximum":4,
+		  "body":{"key":"ready","type":"bool"}}}]})",
+		",\"message_standard\":\"MIL-STD-6017B\",\"subtype\":0");
+	const std::string wrapped =
+		"{\"format\":\"vmf-schema/1\",\"messages\":[" + input + "]}";
+	json_owner standalone, document;
+	auto options = vmf::schema_json::default_options();
+	vmf::schema_json::error error = {};
+
+	ASSERT_EQ(VMF_OK, load(wrapped, &document));
+	ASSERT_EQ(VMF_OK, vmf::schema_json::load_message(input.data(),
+		input.size(), &options, &standalone.document, &error));
+	input.assign(input.size(), 'x');
+	const auto *actual = vmf_schema_json_schemas(standalone.document);
+	const auto *expected = vmf_schema_json_schemas(document.document);
+
+	ASSERT_EQ(1u, actual->message_count);
+	EXPECT_EQ(0, actual->envelope);
+	EXPECT_EQ(VMF_STANDARD_INHERIT, actual->standard.kind);
+	EXPECT_STREQ("", error.path);
+	EXPECT_STREQ("", error.related_path);
+	const auto *schema = &actual->messages[0];
+	const auto *ready = vmf_schema_find_key(schema, {"ready", 5});
+
+	ASSERT_NE(nullptr, ready);
+	ASSERT_EQ(3u, schema->index_count);
+	EXPECT_EQ(VMF_INDICATOR_GPI, schema->indexes[1].indicator);
+	EXPECT_EQ(1u, ready->number_of_bits);
+	ASSERT_EQ(1u, schema->repeat_count);
+	EXPECT_EQ(VMF_REPEAT_FIELD, schema->repeats[0].kind);
+	EXPECT_EQ(4u, schema->repeats[0].maximum);
+	ASSERT_EQ(1u, schema->repeats[0].count_from.count);
+	EXPECT_EQ(1u, schema->repeats[0].count_from.parts[0]);
+	for (auto profile : {VMF_ENVELOPE_C, VMF_ENVELOPE_D}) {
+		SCOPED_TRACE(profile);
+		vmf_message_id actual_id = {}, expected_id = {};
+
+		ASSERT_EQ(VMF_OK, vmf_schema_message_id_for_profile(actual,
+			schema, profile, &actual_id));
+		ASSERT_EQ(VMF_OK, vmf_schema_message_id_for_profile(expected,
+			&expected->messages[0], profile, &expected_id));
+		EXPECT_TRUE(vmf_message_id_equal(&actual_id, &expected_id));
+	}
+}
+
+TEST(SchemaJson, SingleMessageErrorsUseMessageRelativePaths)
+{
+	const auto options = vmf_schema_json_default_options();
+	vmf_schema_json_error error = {};
+	json_owner owner;
+	struct invalid_message {
+		const char *element;
+		const char *path;
+	};
+	const invalid_message cases[] = {
+		{R"({"optional":{"key":"x","type":"bool","bad/~":0}})",
+			"/elements/0/optional/bad~1~0"},
+		{R"({"key":"x","number_of_bits":"8"})",
+			"/elements/0/number_of_bits"}};
+
+	for (const auto &invalid : cases) {
+		SCOPED_TRACE(invalid.element);
+		const auto input = message(invalid.element);
+
+		EXPECT_EQ(VMF_INVALID_SCHEMA, vmf_schema_json_load_message(
+			input.data(), input.size(), &options, &owner.document,
+			&error));
+		EXPECT_EQ(nullptr, owner.document);
+		EXPECT_EQ(VMF_INVALID_SCHEMA, error.status);
+		EXPECT_STREQ(invalid.path, error.path);
+	}
+	const char truncated[] = "{\"message_number\":";
+
+	EXPECT_EQ(VMF_TRUNCATED, vmf_schema_json_load_message(truncated,
+		sizeof(truncated) - 1, &options, &owner.document, &error));
+	EXPECT_EQ(nullptr, owner.document);
+	EXPECT_NE(SIZE_MAX, error.byte_offset);
 }
 
 TEST(SchemaJson, EmptySetLoadsAndClearsDiagnostics)
@@ -1313,6 +1398,147 @@ TEST(SchemaJson, RejectsMisalignedAllocatorStorageBeforeUsingIt)
 	EXPECT_EQ(nullptr, owner.document);
 	EXPECT_EQ(0u, log.live);
 	EXPECT_EQ(nullptr, log.base);
+}
+
+} /* namespace */
+
+namespace
+{
+
+static std::vector<uint8_t> authored_packet(const vmf_schema_set *set,
+	vmf_envelope_version profile)
+{
+	vmf_message_header descriptor{};
+	vmf_header header{};
+
+	if (vmf_schema_message_id_for_profile(set, set->messages, profile,
+			&descriptor.id) != VMF_OK)
+		return {};
+	descriptor.has_body = true;
+	descriptor.precedence = profile == VMF_ENVELOPE_C ? 7 : 0;
+	vmf_header_fields *fields = profile == VMF_ENVELOPE_C ?
+		&header.c.fields : &header.d.fields;
+
+	fields->messages = &descriptor;
+	fields->message_count = 1;
+	vmf_envelope_event envelope = {
+		static_cast<uint8_t>(profile), &header,
+		vmf_header_layout(profile).size, 0, 0};
+	const vmf_index_schema *index =
+		vmf_schema_find_key(set->messages, {"sample", 6});
+
+	if (!index)
+		return {};
+	vmf_repeat_occurrence paths[2] = {
+		{index->repeat_code.parts[0].id, 0},
+		{index->repeat_code.parts[0].id, 1}};
+	vmf_author_field entries[2] = {};
+
+	for (size_t i = 0; i < 2; ++i) {
+		entries[i].address = {
+			0, set->messages, index, {}, &paths[i], 1};
+		entries[i].kind = VMF_FIELD_UNSIGNED;
+		entries[i].value.unsigned_integer.value = i + 5;
+	}
+	auto options = vmf_author_options_for_schemas(set);
+	options.codec.profile = profile;
+	vmf_author_result *result = nullptr;
+
+	if (vmf_author_encode(&options, &envelope, entries, 2, nullptr, 0,
+			&result, nullptr) != VMF_OK)
+		return {};
+	const uint8_t *data = vmf_author_result_data(result);
+	std::vector<uint8_t> bytes(data, data + vmf_author_result_size(result));
+
+	vmf_author_result_destroy(result);
+	return bytes;
+}
+
+TEST(SchemaJson, NativeAndJsonNestedAuthoringEmitIdenticalWireBytes)
+{
+	vmf_layout_node sample{};
+	sample.key = {"sample", 6};
+	sample.as.field.number_of_bits = 8;
+	vmf_layout_node repeat{};
+	repeat.kind = VMF_LAYOUT_FIXED_REPEAT;
+	repeat.key = {"values", 6};
+	repeat.children = &sample;
+	repeat.child_count = 1;
+	repeat.as.repeat.count = 2;
+	vmf_layout_node optional{};
+	optional.kind = VMF_LAYOUT_OPTIONAL;
+	optional.key = {"samples", 7};
+	optional.body_is_list = true;
+	optional.children = &repeat;
+	optional.child_count = 1;
+	vmf_layout_message message{};
+	message.message_number = {1, 1};
+	message.elements = &optional;
+	message.element_count = 1;
+	vmf_standard_selection standard{};
+	standard.kind = VMF_STANDARD_EDITION;
+	standard.as.edition = VMF_STANDARD_6017B;
+	vmf_layout_definition definition_native{
+		VMF_ENVELOPE_UNSPECIFIED, &message, 1, standard};
+	auto options = vmf_layout_default_options();
+	vmf_compiled_layout *compiled = nullptr;
+
+	ASSERT_EQ(VMF_OK, vmf_layout_compile(
+		&definition_native, &options, &compiled, nullptr));
+	json_owner imported;
+	const std::string json = R"({
+		"format":"vmf-schema/1","message_standard":"MIL-STD-6017B",
+		"messages":[{"message_number":"K01.1","elements":[
+		  {"key":"samples","optional":[
+		    {"key":"values","repeat":{"count":2,
+		      "body":{"key":"sample","number_of_bits":8}}}]}]}]})";
+
+	ASSERT_EQ(VMF_OK, load(json, &imported));
+	const auto *native = vmf_layout_schemas(compiled);
+	const auto *adapter = vmf_schema_json_schemas(imported.document);
+	for (auto profile : {VMF_ENVELOPE_C, VMF_ENVELOPE_D}) {
+		auto expected = authored_packet(native, profile);
+
+		EXPECT_FALSE(expected.empty());
+		EXPECT_EQ(expected, authored_packet(adapter, profile));
+	}
+	vmf_layout_destroy(compiled);
+}
+
+TEST(SchemaJson, ScopeKeysAreStableAcrossLayoutReordering)
+{
+	const char *group = R"({"key":"selected","optional":[
+		{"key":"item","number_of_bits":8}]})";
+	const char *other = R"({"optional":[
+		{"key":"other","number_of_bits":8}]})";
+	json_owner left;
+	json_owner right;
+
+	ASSERT_EQ(VMF_OK, load(definition(
+		std::string(group) + "," + other), &left));
+	ASSERT_EQ(VMF_OK, load(definition(
+		std::string(other) + "," + group), &right));
+	vmf_scope_ref first{};
+	vmf_scope_ref second{};
+
+	ASSERT_EQ(VMF_OK, vmf_schema_json_find_scope(left.document,
+		vmf_schema_json_schemas(left.document)->messages,
+		{"selected", 8}, &first));
+	ASSERT_EQ(VMF_OK, vmf_schema_json_find_scope(right.document,
+		vmf_schema_json_schemas(right.document)->messages,
+		{"selected", 8}, &second));
+	EXPECT_EQ(VMF_SCOPE_GROUP, first.kind);
+	EXPECT_EQ(VMF_SCOPE_GROUP, second.kind);
+	EXPECT_NE(first.id, second.id);
+
+	json_owner invalid;
+	vmf_schema_json_error error{};
+	auto duplicate = definition(std::string(group) +
+		R"(,{"key":"selected","number_of_bits":8})");
+
+	EXPECT_EQ(VMF_INVALID_SCHEMA, load(duplicate, &invalid, &error));
+	EXPECT_STREQ("/messages/0/elements/1/key", error.path);
+	EXPECT_STREQ("/messages/0/elements/0/key", error.related_path);
 }
 
 } /* namespace */

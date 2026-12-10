@@ -9,6 +9,11 @@ callers use the core library alone. Both paths share profile resolution,
 structural validation, defaults, exact message lookup and event semantics.
 There are no built-in MIL-STD-6017 message definitions.
 
+The JSON adapter reads authored elements into the same typed descriptors
+accepted by the [native layout compiler](layout.md). Load a full registry
+with `vmf_schema_json_load` or a single message object with
+`vmf_schema_json_load_message`.
+
 ## Document and identities
 
 ```json
@@ -80,8 +85,15 @@ must be nonempty; the message's root `elements` array may be empty. Plain
 arrays add no bits or independent native group scope. A group with one element
 is still a group when choosing an indicator role.
 
-Wrappers contain exactly their specified properties. Nesting determines control
-order: `optional` around `recurrence` controls the whole recurrence, while
+An optional group or any repeat wrapper may also have an outer `key`.
+For example, `{"key":"items","repeat":{"count":2,"body":...}}` names the
+repeat independently of its generated scope ID. Direct optional fields
+use their inner field key. Resolve a named scope against the canonical
+message with `vmf_schema_json_find_scope`. Wrapper and field keys must
+be unique within that message.
+
+Nesting determines control order. An `optional` around a `recurrence`
+controls the whole recurrence, while
 `recurrence` around `optional` controls a sequence whose individual occurrences
 have their own presence controls. No implicit precedence combines the two.
 
@@ -92,8 +104,8 @@ flat authoring syntax is not supported.
 
 ## Fields, types and references
 
-Every ordinary data field requires a nonempty, NUL-free UTF-8 `key`. Keys must
-be unique across the complete nested body of their message, including inactive
+Every ordinary data field requires a nonempty, NUL-free UTF-8 `key`. Field
+and scope keys must be unique across the nested body, including inactive
 branches and zero-count repeats. Another message may reuse the same keys.
 Keys name application bindings and schema dependencies; they do not add wire
 bytes and do not assign MIL-STD data-field identities.

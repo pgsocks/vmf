@@ -12,6 +12,7 @@ using author_control = ::vmf_author_control;
 using author_options = ::vmf_author_options;
 using author_error = ::vmf_author_error;
 using author_result = ::vmf_author_result;
+using author_workspace = ::vmf_author_workspace;
 
 inline vmf_status schema_scope_info(const vmf_schema_set *set,
 	const vmf_message_schema *message, vmf_scope_ref scope,
@@ -51,6 +52,35 @@ inline vmf_status author_encode(const vmf_author_options *options,
 {
 	return ::vmf_author_encode(options, envelope, fields, field_count,
 		controls, control_count, result, error);
+}
+inline vmf_status author_workspace_create(const vmf_prepared_schema *prepared,
+	const vmf_author_options *options, vmf_author_workspace **result,
+	vmf_author_error *error = nullptr)
+{
+	return ::vmf_author_workspace_create(prepared, options, result, error);
+}
+inline vmf_status author_workspace_encode(vmf_author_workspace *workspace,
+	const vmf_envelope_event *envelope, const vmf_author_field *fields,
+	size_t field_count, const vmf_author_control *controls,
+	size_t control_count, vmf_author_result **result,
+	vmf_author_error *error = nullptr)
+{
+	return ::vmf_author_workspace_encode(workspace, envelope, fields,
+		field_count, controls, control_count, result, error);
+}
+inline vmf_status author_workspace_encode_to(vmf_author_workspace *workspace,
+	const vmf_envelope_event *envelope, const vmf_author_field *fields,
+	size_t field_count, const vmf_author_control *controls,
+	size_t control_count, vmf_author_reserve_output reserve, void *user,
+	vmf_author_result **result, vmf_author_error *error = nullptr)
+{
+	return ::vmf_author_workspace_encode_to(workspace, envelope, fields,
+		field_count, controls, control_count, reserve, user, result,
+		error);
+}
+inline void author_workspace_destroy(vmf_author_workspace *workspace)
+{
+	::vmf_author_workspace_destroy(workspace);
 }
 inline const uint8_t *author_result_data(const vmf_author_result *result)
 {

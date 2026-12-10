@@ -133,6 +133,7 @@ typedef struct vmf_author_error {
 } vmf_author_error;
 
 typedef struct vmf_author_result vmf_author_result;
+typedef struct vmf_author_workspace vmf_author_workspace;
 
 /* Validate authored header/descriptor identities without requesting body
  * values. Same authentication/compression restrictions as encode; validates
@@ -172,6 +173,49 @@ vmf_status vmf_author_encode(const vmf_author_options *options,
 	size_t field_count, const vmf_author_control *controls,
 	size_t control_count, vmf_author_result **result,
 	vmf_author_error *error);
+
+/* Allocate reusable encode state and borrow the prepared registry through
+ * workspace destruction. The codec configuration and allocator come from
+ * prepared; only the byte, slice and entry limits are read from options.
+ * max_working_bytes covers workspace storage, assignment indexes and the
+ * result under construction. Prepared metadata and earlier results are
+ * charged to their owners. Result is required and becomes NULL on failure.
+ */
+vmf_status vmf_author_workspace_create(const vmf_prepared_schema *prepared,
+	const vmf_author_options *options, vmf_author_workspace **result,
+	vmf_author_error *error);
+
+/* Same value, result and error contracts as vmf_author_encode. Scratch may
+ * grow within the workspace budget and is retained for subsequent calls.
+ * Calls on one workspace must be serialized. Results own their storage and
+ * remain available after later calls or destruction of the workspace.
+ */
+vmf_status vmf_author_workspace_encode(vmf_author_workspace *workspace,
+	const vmf_envelope_event *envelope, const vmf_author_field *fields,
+	size_t field_count, const vmf_author_control *controls,
+	size_t control_count, vmf_author_result **result,
+	vmf_author_error *error);
+
+/* After measurement, reserve is called once with the exact output size.
+ * Return OK with a writable span disjoint from workspace, metadata and
+ * inputs, used == 0, and capacity >= size. The caller owns the span on
+ * all returns. Discard its contents on failure. A callback error is
+ * propagated; result is NULL on every failure.
+ * The SDK borrows the span only until encode_to returns. The working-byte
+ * limit charges the same measured bytes as workspace_encode.
+ * Successful results own measurements and activity flags. result_data
+ * returns NULL and result_size reports the bytes written to the span.
+ */
+typedef vmf_status (*vmf_author_reserve_output)(void *user, size_t size,
+	vmf_output *out);
+vmf_status vmf_author_workspace_encode_to(vmf_author_workspace *workspace,
+	const vmf_envelope_event *envelope, const vmf_author_field *fields,
+	size_t field_count, const vmf_author_control *controls,
+	size_t control_count, vmf_author_reserve_output reserve, void *user,
+	vmf_author_result **result, vmf_author_error *error);
+
+/* NULL-safe. Free mutable storage and leave the prepared registry intact. */
+void vmf_author_workspace_destroy(vmf_author_workspace *workspace);
 
 /* NULL-safe. Borrowed output lives until result_destroy. A NULL result gives
  * NULL data and zero counts. Returned measurements count octets. Out-of-range

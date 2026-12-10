@@ -11,6 +11,25 @@ if(CONFIGURATION)
 	list(APPEND config_args --config "${CONFIGURATION}")
 endif()
 
+# The relocated archives use the parent build's compiler ABI and runtime.
+set(consumer_args -G "${GENERATOR}"
+	"-DCMAKE_C_COMPILER=${C_COMPILER}"
+	"-DCMAKE_CXX_COMPILER=${CXX_COMPILER}"
+	"-DCMAKE_BUILD_TYPE=${CONFIGURATION}")
+if(GENERATOR_PLATFORM)
+	list(APPEND consumer_args -A "${GENERATOR_PLATFORM}")
+endif()
+if(GENERATOR_TOOLSET)
+	list(APPEND consumer_args -T "${GENERATOR_TOOLSET}")
+endif()
+if(TOOLCHAIN_FILE)
+	list(APPEND consumer_args "-DCMAKE_TOOLCHAIN_FILE=${TOOLCHAIN_FILE}")
+endif()
+if(MSVC_RUNTIME_LIBRARY)
+	list(APPEND consumer_args
+		"-DCMAKE_MSVC_RUNTIME_LIBRARY=${MSVC_RUNTIME_LIBRARY}")
+endif()
+
 set(scratch "${BINARY_DIR}/installation-regression")
 file(REMOVE_RECURSE "${scratch}")
 file(MAKE_DIRECTORY "${scratch}/original")
@@ -40,7 +59,7 @@ foreach(language c cxx)
 	set(consumer "${scratch}/${language}")
 	run_checked("${CMAKE_COMMAND}"
 		-S "${SOURCE_DIR}/tests/infrastructure/install-${language}"
-		-B "${consumer}" -G "${GENERATOR}"
+		-B "${consumer}" ${consumer_args}
 		"-DCMAKE_PREFIX_PATH=${prefix}"
 		"-DCMAKE_FIND_ROOT_PATH=${prefix}"
 		-DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY
@@ -80,7 +99,8 @@ foreach(component IN LISTS missing_components)
 		"project(missing_component LANGUAGES C)\n"
 		"find_package(vmf REQUIRED CONFIG COMPONENTS ${component})\n")
 	execute_process(COMMAND "${CMAKE_COMMAND}" -S "${source}"
-		-B "${source}/build" "-DCMAKE_PREFIX_PATH=${prefix}"
+		-B "${source}/build" ${consumer_args}
+		"-DCMAKE_PREFIX_PATH=${prefix}"
 		"-DCMAKE_FIND_ROOT_PATH=${prefix}"
 		-DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY
 		-DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF

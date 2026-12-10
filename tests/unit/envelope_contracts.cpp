@@ -4,6 +4,28 @@
 #include <cstring>
 #include <vector>
 
+TEST(EnvelopeCodec, ResolvesSemanticPrecedenceForEachProfile)
+{
+	for (auto profile : {VMF_ENVELOPE_B, VMF_ENVELOPE_C, VMF_ENVELOPE_D,
+		     VMF_ENVELOPE_D1}) {
+		uint8_t code = 0;
+		bool legacy = profile <= VMF_ENVELOPE_C;
+
+		ASSERT_EQ(VMF_OK, vmf_default_precedence(profile, 2, &code));
+		EXPECT_EQ(legacy ? 7 : 0, code);
+		ASSERT_EQ(VMF_OK, vmf_default_precedence(profile, 6, &code));
+		EXPECT_EQ(legacy ? 7 : 5, code);
+		ASSERT_EQ(VMF_OK, vmf_precedence_code(profile,
+			VMF_PRECEDENCE_IMMEDIATE, &code));
+		EXPECT_EQ(legacy ? 5 : 2, code);
+		EXPECT_EQ(VMF_UNSUPPORTED_SCHEMA_FEATURE,
+			vmf_precedence_code(profile, legacy ?
+				VMF_PRECEDENCE_FLASH_OVERRIDE :
+				VMF_PRECEDENCE_EMERGENCY_COMMAND, &code));
+		EXPECT_EQ(0, code);
+	}
+}
+
 static vmf_header_fields *envelope_fields(
 	vmf_header *header, vmf_envelope_version profile)
 {

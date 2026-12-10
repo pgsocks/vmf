@@ -79,7 +79,74 @@ Normal output uses 64 KiB slices; smaller slices can verify output exhaustion.
 The entry/request match is a bounded linear scan, suitable for configured
 message authoring with modest mapping tables.
 
+## Reuse a schema across events
+
+Use `vmf_prepared_schema_create` with the codec options to validate and
+resolve a registry for one profile and set of limits. An encoder or decoder
+created from the prepared schema owns its mutable state. Call its reset
+function between PDUs to reuse that storage, including after a failed event.
+Keep the immutable registry and prepared schema alive until their codecs
+and author workspaces have been destroyed. Each caller uses its own mutable
+workspace.
+
+```c
+vmf_prepared_schema *prepared = NULL;
+vmf_author_workspace *workspace = NULL;
+vmf_author_result *result = NULL;
+vmf_author_error error;
+vmf_status status = vmf_prepared_schema_create(&options.codec, &prepared, NULL);
+if (status == VMF_OK)
+	status = vmf_author_workspace_create(prepared, &options, &workspace,
+		&error);
+if (status == VMF_OK)
+	status = vmf_author_workspace_encode(workspace, &envelope,
+		fields, field_count, controls, control_count, &result, &error);
+if (status == VMF_OK) {
+	/* Consume the PDU or keep the result independently of workspace reuse. */
+}
+vmf_author_result_destroy(result);
+vmf_author_workspace_destroy(workspace);
+vmf_prepared_schema_destroy(prepared);
+```
+
+Create the workspace once per caller for repeated authoring. It reuses one
+encoder for both measurement and emission and indexes assignments and group
+membership once per event. Duplicate errors refer to the original input
+positions. The authoring budget covers mutable workspace allocations and
+the result under construction. Prepared schema storage and any prior results
+belong to their respective owners. A result retains a copy of the allocator
+callbacks, whose user state must survive until the result is released.
+
 New authoring rejects all security groups and material, including authentication
 bytes and signed acknowledgments, and rejects unsupported compression. The helper
 does not authenticate messages. Raw envelope inspection and event replay retain
 their separate codec behavior.
+
+## Owning decoded packets
+
+Include `<vmf/decode.h>` for the complete-input helpers. Create a decoder
+for the desired profile and registry, then call `vmf_decode_pdu` with a
+complete packet and explicit collection limits. A shortened envelope uses
+the caller's selected C, D or D1 profile. Call `vmf_inspect_envelope` to
+collect only the header, even for packets with an unregistered body schema.
+Envelope inspection reports the header length in `vmf_decode_error.consumed`.
+
+A successful result owns the logical envelope, a sequence of native events
+and the field data. It can outlive the decoder and registry. Message and
+field positions identify their source descriptors and canonical indexes.
+Field events coalesce chunks and preserve exact bit counts and raw enum or
+scaled codes. The result retains group and absence events and provides the
+complete repeat occurrence path. The library copies each field key once
+per canonical index.
+
+The limits bound retained events and both transient and retained collection
+allocations. An exhausted limit returns `VMF_LIMIT_EXCEEDED`. A failed
+collection publishes no result. Its optional diagnostic reports consumed
+bytes, the codec location and the offending message identity when available.
+Full decode requires an exact packet boundary. Inspect the trailing-input
+flag to distinguish a complete sized packet followed by extra input.
+
+Both operations reset the decoder before and after collection. Use the same
+decoder again after a successful or failed collection. Destroy each owned
+result with `vmf_decoded_pdu_destroy`. With a custom allocator, keep the
+allocator user state live until those results have been released.
