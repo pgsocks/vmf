@@ -428,12 +428,17 @@ void default_deallocate(void *, void *memory)
 	std::free(memory);
 }
 
+bool budget_fits(const budget *b, size_t size)
+{
+	return size <= SIZE_MAX - sizeof(allocation_prefix) &&
+		size + sizeof(allocation_prefix) <= b->maximum - b->live;
+}
+
 void *budget_allocate(void *user, size_t size)
 {
 	auto *b = static_cast<budget *>(user);
 
-	if (size > SIZE_MAX - sizeof(allocation_prefix) ||
-		size + sizeof(allocation_prefix) > b->maximum - b->live) {
+	if (!budget_fits(b, size)) {
 		b->exceeded = true;
 		return nullptr;
 	}
@@ -1057,8 +1062,9 @@ vmf_status index_entries(author_run *run)
 }
 
 vmf_status run_pass(author_run *run, const vmf_options *options,
-	const vmf_envelope_event *envelope, bool counting)
+	const vmf_envelope_event *envelope, uint8_t *data)
 {
+	bool counting = !data;
 	vmf_encoder *encoder = run->workspace ? run->workspace->encoder :
 		nullptr;
 	vmf_status status = VMF_OK;
@@ -1081,7 +1087,7 @@ vmf_status run_pass(author_run *run, const vmf_options *options,
 		if (available > run->options->output_slice_bytes)
 			available = run->options->output_slice_bytes;
 		vmf_output output = {counting ? nullptr :
-			run->result->data + size, available, 0};
+			data + size, available, 0};
 		size_t delivered = 0;
 
 		status = vmf_encoder_dispatch(encoder,
@@ -1159,8 +1165,13 @@ vmf_status initialize_result(const vmf_author_options *options,
 	return VMF_OK;
 }
 
+struct author_destination {
+	vmf_author_reserve_output reserve;
+	void *user;
+};
+
 vmf_status encode_pdu(author_run *run, const vmf_envelope_event *envelope,
-	vmf_header *header)
+	vmf_header *header, const author_destination *target)
 {
 	auto *result = run->result;
 	auto *fields = header_fields(header, run->options->codec.profile);
@@ -1208,7 +1219,7 @@ vmf_status encode_pdu(author_run *run, const vmf_envelope_event *envelope,
 	vmf_options options = run->options->codec;
 
 	options.allocator = &bounded;
-	auto status = run_pass(run, &options, &adjusted, true);
+	auto status = run_pass(run, &options, &adjusted, nullptr);
 
 	if (status != VMF_OK)
 		return status;
@@ -1227,12 +1238,25 @@ vmf_status encode_pdu(author_run *run, const vmf_envelope_event *envelope,
 			static_cast<uint32_t>(size);
 	}
 	result->size = static_cast<size_t>(first->pdu_octets);
+	if (target) {
+		if (!budget_fits(&result->memory, result->size))
+			return VMF_LIMIT_EXCEEDED;
+		vmf_output out = {};
+		status = target->reserve(target->user, result->size, &out);
+		if (status != VMF_OK)
+			return status;
+		if (out.capacity < result->size)
+			return VMF_BUFFER_TOO_SMALL;
+		if (!out.data || out.used)
+			return VMF_INVALID_ARGUMENT;
+		return run_pass(run, &options, &adjusted, out.data);
+	}
 	result->data = static_cast<uint8_t *>(budget_allocate(
 		&result->memory, result->size));
 	if (!result->data)
 		return result->memory.exceeded ? VMF_LIMIT_EXCEEDED :
 			VMF_OUT_OF_MEMORY;
-	return run_pass(run, &options, &adjusted, false);
+	return run_pass(run, &options, &adjusted, result->data);
 }
 } /* namespace */
 
@@ -1351,7 +1375,7 @@ vmf_status vmf_author_encode(const vmf_author_options *options,
 		if (status == VMF_OK)
 			status = validate_entries(&run, native);
 		if (status == VMF_OK)
-			status = encode_pdu(&run, envelope, &header);
+			status = encode_pdu(&run, envelope, &header, nullptr);
 	}
 	if (status == VMF_OK) {
 		*result = created;
@@ -1421,10 +1445,11 @@ vmf_status vmf_author_workspace_create(const vmf_prepared_schema *prepared,
 	return status;
 }
 
-vmf_status vmf_author_workspace_encode(vmf_author_workspace *workspace,
+static vmf_status workspace_encode(vmf_author_workspace *workspace,
 	const vmf_envelope_event *envelope, const vmf_author_field *fields,
 	size_t field_count, const vmf_author_control *controls,
-	size_t control_count, vmf_author_result **result,
+	size_t control_count, const author_destination *target,
+	vmf_author_result **result,
 	vmf_author_error *error)
 {
 	vmf_author_error local;
@@ -1435,7 +1460,7 @@ vmf_status vmf_author_workspace_encode(vmf_author_workspace *workspace,
 	if (result)
 		*result = nullptr;
 	if (!result || !workspace || (!fields && field_count) ||
-		(!controls && control_count)) {
+		(!controls && control_count) || (target && !target->reserve)) {
 		error->status = VMF_INVALID_ARGUMENT;
 		return error->status;
 	}
@@ -1469,7 +1494,7 @@ vmf_status vmf_author_workspace_encode(vmf_author_workspace *workspace,
 		status = initialize_result(&budgeted, &run.result);
 	}
 	if (status == VMF_OK)
-		status = encode_pdu(&run, envelope, &header);
+		status = encode_pdu(&run, envelope, &header, target);
 	if (status == VMF_OK) {
 		*result = run.result;
 		initialize_error(error);
@@ -1481,6 +1506,27 @@ vmf_status vmf_author_workspace_encode(vmf_author_workspace *workspace,
 	workspace->used = 0;
 	error->status = status;
 	return status;
+}
+
+vmf_status vmf_author_workspace_encode(vmf_author_workspace *workspace,
+	const vmf_envelope_event *envelope, const vmf_author_field *fields,
+	size_t field_count, const vmf_author_control *controls,
+	size_t control_count, vmf_author_result **result,
+	vmf_author_error *error)
+{
+	return workspace_encode(workspace, envelope, fields, field_count,
+		controls, control_count, nullptr, result, error);
+}
+
+vmf_status vmf_author_workspace_encode_to(vmf_author_workspace *workspace,
+	const vmf_envelope_event *envelope, const vmf_author_field *fields,
+	size_t field_count, const vmf_author_control *controls,
+	size_t control_count, vmf_author_reserve_output reserve, void *user,
+	vmf_author_result **result, vmf_author_error *error)
+{
+	const author_destination target = {reserve, user};
+	return workspace_encode(workspace, envelope, fields, field_count,
+		controls, control_count, &target, result, error);
 }
 
 void vmf_author_workspace_destroy(vmf_author_workspace *workspace)

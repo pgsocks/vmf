@@ -3,6 +3,8 @@
 #include "../../src/runtime_schema.hpp"
 #include <cstdlib>
 #include <cstring>
+#include <cstddef>
+#include <vector>
 
 extern "C" int vmf_c_consumer(void);
 
@@ -84,6 +86,39 @@ TEST(Allocation, DefaultCreateResetAndDestroy)
 	vmf_decoder_reset(reader);
 	EXPECT_EQ(VMF_OK, vmf_decoder_error(reader).status);
 	vmf_decoder_destroy(reader);
+}
+
+TEST(Allocation, DecoderStateFitsReportedLayout)
+{
+	vmf_options config = options();
+	vmf_layout layout = vmf_decoder_state_layout(&config.limits);
+	ASSERT_GT(layout.size, 0u);
+	std::vector<std::max_align_t> storage(
+		1 + layout.size / sizeof(std::max_align_t));
+	struct region {
+		uint8_t *next;
+		size_t left;
+	} block = {reinterpret_cast<uint8_t *>(storage.data()), layout.size};
+	vmf_allocator alloc = {
+		[](void *ctx, size_t bytes) -> void * {
+			auto *r = static_cast<region *>(ctx);
+			size_t align = alignof(std::max_align_t);
+			size_t used = (bytes + align - 1) & ~(align - 1);
+			if (used > r->left)
+				return nullptr;
+			void *out = r->next;
+			r->next += used;
+			r->left -= used;
+			return out;
+		}, [](void *, void *) {}, &block};
+	config.allocator = &alloc;
+	vmf_decoder *reader = nullptr;
+	ASSERT_EQ(VMF_OK, vmf_decoder_create(&config, &reader, nullptr));
+	vmf_decoder_destroy(reader);
+	EXPECT_EQ(0u, block.left);
+	EXPECT_EQ(0u, vmf_decoder_state_layout(nullptr).size);
+	config.limits.max_header_bytes = SIZE_MAX;
+	EXPECT_EQ(0u, vmf_decoder_state_layout(&config.limits).size);
 }
 
 struct allocation_log {

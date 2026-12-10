@@ -10,6 +10,7 @@ struct author_context {
 	managed_consumer source;
 	vmf_author_field fields[4] = {};
 	vmf_repeat_occurrence paths[4][2] = {};
+	std::vector<uint8_t> output;
 	vmf_author_result *result = nullptr;
 	vmf_author_error error = {};
 	vmf_status status = VMF_INVALID_STATE;
@@ -47,6 +48,35 @@ WHEN("^I author the complete PDU using one-octet output slices$")
 		c->fields, 4, nullptr, 0, &c->result, &c->error);
 }
 
+WHEN("^I reserve the measured output in my own buffer$")
+{
+	cucumber::ScenarioScope<author_context> context;
+	auto *c = context.get();
+	auto options = vmf_author_options_for_schemas(&c->source.set);
+	vmf_prepared_schema *prepared = nullptr;
+	vmf_author_workspace *workspace = nullptr;
+	ASSERT_EQ(VMF_OK, vmf_prepared_schema_create(&options.codec,
+		&prepared, nullptr));
+	c->status = vmf_author_workspace_create(prepared, &options,
+		&workspace, &c->error);
+	if (c->status == VMF_OK) {
+		auto reserve = [](void *user, size_t size, vmf_output *out) {
+			auto *c = static_cast<author_context *>(user);
+			c->output.resize(size);
+			*out = {c->output.data(), size, 0};
+			return VMF_OK;
+		};
+		c->status = vmf_author_workspace_encode_to(workspace,
+			&c->source.envelope, c->fields, 4, nullptr, 0, reserve,
+			c, &c->result, &c->error);
+	}
+	vmf_author_workspace_destroy(workspace);
+	vmf_prepared_schema_destroy(prepared);
+	ASSERT_EQ(VMF_OK, c->status);
+	EXPECT_EQ(nullptr, vmf_author_result_data(c->result));
+	EXPECT_EQ(c->output.size(), vmf_author_result_size(c->result));
+}
+
 THEN("^the owned PDU decodes to the complete nested values$")
 {
 	cucumber::ScenarioScope<author_context> context;
@@ -58,7 +88,9 @@ THEN("^the owned PDU decodes to the complete nested values$")
 
 	ASSERT_EQ(VMF_OK, vmf_decoder_create(&options, &reader, nullptr));
 	ASSERT_EQ(VMF_OK, vmf_decoder_begin_pdu(reader));
-	vmf_input input = {vmf_author_result_data(c->result),
+	const uint8_t *data = c->output.empty() ?
+		vmf_author_result_data(c->result) : c->output.data();
+	vmf_input input = {data,
 		vmf_author_result_size(c->result), 0, true};
 	std::vector<uint64_t> values;
 	vmf_status status = VMF_OK;

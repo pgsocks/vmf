@@ -334,6 +334,91 @@ struct reusable_author {
 	}
 };
 
+TEST(Author, WritesMeasuredBytesToAnIndependentCallerDestination)
+{
+	allocation_tracker tracker;
+	vmf_allocator allocator = {tracked_allocate, tracked_deallocate,
+		&tracker};
+	author_fixture f;
+	f.options.codec.allocator = &allocator;
+	reusable_author session;
+	ASSERT_EQ(VMF_OK, f.encode());
+	const size_t size = vmf_author_result_size(f.result);
+	ASSERT_GT(size, 0u);
+	ASSERT_EQ(VMF_OK, vmf_prepared_schema_create(&f.options.codec,
+		&session.prepared, nullptr));
+	ASSERT_EQ(VMF_OK, vmf_author_workspace_create(session.prepared,
+		&f.options, &session.workspace, &f.error));
+	struct destination {
+		std::vector<uint8_t> data;
+		size_t capacity;
+		size_t requested;
+		size_t calls;
+		bool invalid;
+		vmf_status status;
+	};
+	destination target = {std::vector<uint8_t>(size + 1, 0xa5),
+		size - 1, 0, 0, false, VMF_OK};
+	auto reserve = [](void *user, size_t bytes, vmf_output *out) {
+		auto *target = static_cast<destination *>(user);
+		++target->calls;
+		target->requested = bytes;
+		*out = {target->data.data(), target->capacity,
+			target->invalid ? 1u : 0u};
+		return target->status;
+	};
+	auto encode = [&](size_t count) {
+		return vmf_author_workspace_encode_to(session.workspace,
+			&f.source.envelope, f.fields, count, nullptr, 0,
+			reserve, &target, &session.result, &f.error);
+	};
+	EXPECT_EQ(VMF_LENGTH_REQUIRED, encode(3));
+	EXPECT_EQ(0u, target.calls);
+	EXPECT_EQ(VMF_BUFFER_TOO_SMALL, encode(4));
+	ASSERT_EQ(nullptr, session.result);
+	EXPECT_EQ(size, target.requested);
+	EXPECT_EQ(1u, target.calls);
+	EXPECT_EQ(std::vector<uint8_t>(size + 1, 0xa5), target.data);
+	target.capacity = size;
+	target.invalid = true;
+	EXPECT_EQ(VMF_INVALID_ARGUMENT, encode(4));
+	EXPECT_EQ(nullptr, session.result);
+	target.invalid = false;
+	target.status = VMF_ABORTED;
+	EXPECT_EQ(VMF_ABORTED, encode(4));
+	EXPECT_EQ(VMF_ABORTED, f.error.status);
+	EXPECT_EQ(nullptr, session.result);
+	EXPECT_EQ(std::vector<uint8_t>(size + 1, 0xa5), target.data);
+	target.status = VMF_OK;
+	size_t before = tracker.calls;
+	ASSERT_EQ(VMF_OK, vmf_author_workspace_encode(session.workspace,
+		&f.source.envelope, f.fields, 4, nullptr, 0, &session.result,
+		&f.error));
+	const size_t allocating_calls = tracker.calls - before;
+	vmf_author_result_destroy(session.result);
+	session.result = nullptr;
+	before = tracker.calls;
+	ASSERT_EQ(VMF_OK, encode(4));
+	EXPECT_EQ(allocating_calls, tracker.calls - before + 1);
+	ASSERT_NE(nullptr, session.result);
+	EXPECT_EQ(4u, target.calls);
+	EXPECT_EQ(size, vmf_author_result_size(session.result));
+	EXPECT_EQ(nullptr, vmf_author_result_data(session.result));
+	EXPECT_EQ(0, std::memcmp(target.data.data(),
+		vmf_author_result_data(f.result), size));
+	EXPECT_EQ(0xa5, target.data[size]);
+	vmf_measurement measured = {};
+	ASSERT_EQ(VMF_OK, vmf_author_result_measurement(session.result, 0,
+		&measured));
+	EXPECT_EQ(size, measured.pdu_octets);
+	for (size_t i = 0; i < 4; ++i)
+		EXPECT_TRUE(vmf_author_result_field_active(session.result, i));
+	vmf_author_result_destroy(session.result);
+	session.result = nullptr;
+	EXPECT_EQ(0, std::memcmp(target.data.data(),
+		vmf_author_result_data(f.result), size));
+}
+
 TEST(Author, PreparedWorkspaceReusesStorageAfterErrorsForCAndD)
 {
 	for (auto profile : {VMF_ENVELOPE_C, VMF_ENVELOPE_D}) {

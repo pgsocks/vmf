@@ -69,6 +69,27 @@ vmf_status vmf_inspect_envelope(vmf_decoder *decoder, const uint8_t *data,
 	size_t size, const vmf_decode_limits *limits, vmf_decoded_pdu **result,
 	vmf_decode_error *error);
 
+/* Upper bounds for an aligned caller-owned result block. Invalid inputs
+ * yield {0, 0}. For inspection, codec_limits are the decoder's limits.
+ */
+vmf_layout vmf_decode_storage_layout(const vmf_decode_limits *limits);
+vmf_layout vmf_inspect_storage_layout(const vmf_decode_limits *limits,
+	const vmf_limits *codec_limits);
+
+/* Collect into aligned caller storage. Storage must be disjoint from the
+ * decoder, input, and live results. A smaller block may suffice for a
+ * particular input; insufficient capacity returns BUFFER_TOO_SMALL.
+ * Exceeding a configured limit returns LIMIT_EXCEEDED. No allocator is
+ * called. The result starts at storage and its views live until the caller
+ * reuses the block. Destroying this result does not free the block.
+ */
+vmf_status vmf_decode_pdu_into(vmf_decoder *decoder, const uint8_t *data,
+	size_t size, const vmf_decode_limits *limits, void *storage,
+	size_t capacity, vmf_decoded_pdu **result, vmf_decode_error *error);
+vmf_status vmf_inspect_envelope_into(vmf_decoder *decoder, const uint8_t *data,
+	size_t size, const vmf_decode_limits *limits, void *storage,
+	size_t capacity, vmf_decoded_pdu **result, vmf_decode_error *error);
+
 /* All borrowed views survive until result destruction. NULL yields NULL or
  * UNSPECIFIED. The optional event count is set on every return.
  */
