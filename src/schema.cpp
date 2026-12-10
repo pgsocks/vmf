@@ -409,9 +409,19 @@ static vmf_status collect(work *w)
 		m->repeat_count > maximum ||
 		m->index_count > UINT32_MAX / 2)
 		return fail(w, VMF_LIMIT_EXCEEDED, VMF_PROPERTY_INDEX);
+	/* Each group or repeat in an index can introduce at most one scope. */
+	size_t scopes = 1;
+	for (size_t i = 0; i < m->index_count && scopes < maximum; ++i) {
+		const vmf_index_schema *index = m->indexes + i;
+		size_t groups = index->group_code.count;
+		size_t repeats = index->repeat_code.count;
+		scopes += groups < maximum - scopes ? groups : maximum - scopes;
+		scopes += repeats < maximum - scopes ?
+			repeats : maximum - scopes;
+	}
 	w->rows = static_cast<row *>(allocate(w, m->index_count, sizeof(row)));
 	w->scopes = static_cast<scope *>(allocate(w,
-		maximum, sizeof(scope)));
+		scopes, sizeof(scope)));
 	if ((!w->rows && m->index_count) || !w->scopes)
 		return w->status;
 	w->scope_count = 1;
@@ -1369,8 +1379,10 @@ vmf_status vmf_internal::normalize_schemas(const vmf_schema_set *set,
 			make_nodes(&w, runtime) != VMF_OK ||
 				fill_nodes(&w) != VMF_OK)
 			break;
-		status = runtime_schema_validate(runtime, limits, allocator,
-			error);
+		vmf_limits validation = *limits;
+		validation.max_schema_nodes = runtime->binding_count;
+		status = runtime_schema_validate(runtime, &validation,
+			allocator, error);
 		if (status != VMF_OK) {
 			size_t id = error ? error->index_position : 0;
 			const vmf_node *node = nullptr;

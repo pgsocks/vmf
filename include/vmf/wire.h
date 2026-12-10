@@ -987,6 +987,13 @@ typedef struct vmf_options {
  */
 vmf_options vmf_options_for_schemas(const vmf_schema_set *schemas);
 
+/* Aligned bytes for the base allocations of vmf_decoder_create with these
+ * limits, including the prepared handle. Excludes the normalized registry
+ * and allocator bookkeeping. An empty registry requires only this storage.
+ * Returns a zero layout on invalid limits or overflow. Allocates nothing.
+ */
+vmf_layout vmf_decoder_state_layout(const vmf_limits *limits);
+
 /* Prepare immutable schema metadata and check codec storage limits once.
  * Options and allocator callbacks are copied. The canonical registry and
  * allocator user state must outlive the prepared object and its codecs.

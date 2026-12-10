@@ -196,6 +196,24 @@ vmf_status vmf_author_workspace_encode(vmf_author_workspace *workspace,
 	size_t control_count, vmf_author_result **result,
 	vmf_author_error *error);
 
+/* After measurement, reserve is called once with the exact output size.
+ * Return OK with a writable span disjoint from workspace, metadata and
+ * inputs, used == 0, and capacity >= size. The caller owns the span on
+ * all returns. Discard its contents on failure. A callback error is
+ * propagated; result is NULL on every failure.
+ * The SDK borrows the span only until encode_to returns. The working-byte
+ * limit charges the same measured bytes as workspace_encode.
+ * Successful results own measurements and activity flags. result_data
+ * returns NULL and result_size reports the bytes written to the span.
+ */
+typedef vmf_status (*vmf_author_reserve_output)(void *user, size_t size,
+	vmf_output *out);
+vmf_status vmf_author_workspace_encode_to(vmf_author_workspace *workspace,
+	const vmf_envelope_event *envelope, const vmf_author_field *fields,
+	size_t field_count, const vmf_author_control *controls,
+	size_t control_count, vmf_author_reserve_output reserve, void *user,
+	vmf_author_result **result, vmf_author_error *error);
+
 /* NULL-safe. Free mutable storage and leave the prepared registry intact. */
 void vmf_author_workspace_destroy(vmf_author_workspace *workspace);
 

@@ -12,3 +12,9 @@ Feature: Author complete VMF PDUs from explicit raw values
     Given complete raw values with canonical nested VMF addresses
     When I author the PDU with a missing mandatory nested value
     Then no PDU is published and the missing repeat occurrence is identified
+
+  Scenario: Provide caller-owned storage after measuring a complete PDU
+    Given complete raw values with canonical nested VMF addresses
+    When I reserve the measured output in my own buffer
+    Then the owned PDU decodes to the complete nested values
+    And the owned PDU size agrees with its measurement

@@ -31,7 +31,7 @@ using vmf_internal::make_error;
 
 static void release(vmf_decoded_pdu *out, void *data)
 {
-	if (!data)
+	if (!data || !out->allocator.allocate)
 		return;
 	auto *block = static_cast<decode_block *>(data) - 1;
 
@@ -42,10 +42,48 @@ static void release(vmf_decoded_pdu *out, void *data)
 	out->allocator.deallocate(out->allocator.user, block);
 }
 
+/* Caller storage grows from both ends. Copied data stays at stable
+ * addresses below the events, which are appended in reverse order.
+ */
+static size_t packed_available(const vmf_decoded_pdu *out)
+{
+	auto *begin = reinterpret_cast<const uint8_t *>(out);
+	auto *end = reinterpret_cast<const uint8_t *>(out->events);
+
+	return static_cast<size_t>(end - begin) - out->allocated;
+}
+
+static void packed_full(vmf_decoded_pdu *out)
+{
+	out->status = out->capacity < out->budget ? VMF_BUFFER_TOO_SMALL :
+		VMF_LIMIT_EXCEEDED;
+}
+
+static void *pack(vmf_decoded_pdu *out, size_t count, size_t width)
+{
+	size_t available = packed_available(out);
+	/* An element's alignment divides its size. */
+	size_t alignment = width & (0 - width);
+	if (alignment > alignof(std::max_align_t))
+		alignment = alignof(std::max_align_t);
+	size_t padding = (0 - out->allocated) % alignment;
+
+	if (padding > available || count > (available - padding) / width) {
+		packed_full(out);
+		return nullptr;
+	}
+	out->allocated += padding;
+	auto *result = reinterpret_cast<uint8_t *>(out) + out->allocated;
+	out->allocated += count * width;
+	return result;
+}
+
 static void *allocate(vmf_decoded_pdu *out, size_t count, size_t width)
 {
 	if (!count || out->status != VMF_OK)
 		return nullptr;
+	if (!out->allocator.allocate)
+		return pack(out, count, width);
 	size_t available = out->budget - out->allocated;
 
 	if (available < sizeof(decode_block) ||
@@ -174,7 +212,7 @@ static void copy_envelope(vmf_decoded_pdu *out,
 	const vmf_envelope_event *input)
 {
 	auto *header = static_cast<vmf_header_fields *>(
-		copy(out, input->header, input->object_size, 1));
+		copy(out, input->header, 1, input->object_size));
 
 	if (!header)
 		return;
@@ -247,14 +285,31 @@ static vmf_string field_key(collector *c, size_t schema, size_t index)
 static bool append(collector *c, const vmf_event *event)
 {
 	vmf_decoded_pdu *out = c->out;
-	auto *events = static_cast<vmf_decoded_event *>(grow(out, out->events,
-		out->count, &out->capacity, out->count + 1, out->event_limit,
-		sizeof(vmf_decoded_event)));
+	vmf_decoded_event *record;
 
-	if (!events)
-		return false;
-	out->events = events;
-	vmf_decoded_event *record = events + out->count++;
+	if (out->allocator.allocate) {
+		auto *events = static_cast<vmf_decoded_event *>(grow(out,
+			out->events, out->count, &out->capacity, out->count + 1,
+			out->event_limit, sizeof(vmf_decoded_event)));
+		if (!events)
+			return false;
+		out->events = events;
+		record = events + out->count;
+	} else {
+		if (out->count == out->event_limit) {
+			out->status = VMF_LIMIT_EXCEEDED;
+			return false;
+		}
+		if (sizeof(*record) > packed_available(out)) {
+			packed_full(out);
+			return false;
+		}
+		auto *end = reinterpret_cast<uint8_t *>(out->events);
+		record = reinterpret_cast<vmf_decoded_event *>(
+			end - sizeof(*record));
+		out->events = record;
+	}
+	++out->count;
 
 	*record = {};
 	record->event = *event;
@@ -314,7 +369,14 @@ static bool collect_field(collector *c, vmf_event *event)
 		out->status = VMF_LIMIT_EXCEEDED;
 		return false;
 	}
-	if (size) {
+	if (size && !out->allocator.allocate) {
+		auto *part = static_cast<uint8_t *>(copy(out, bytes, size, 1));
+		if (!part)
+			return false;
+		if (!c->chunk_size)
+			c->chunk = part;
+		c->chunk_size += size;
+	} else if (size) {
 		auto *chunk = static_cast<uint8_t *>(grow(out, c->chunk,
 			c->chunk_size, &c->chunk_capacity, c->chunk_size + size,
 			out->budget, 1));
@@ -357,15 +419,23 @@ static bool collect(collector *c, vmf_event *event)
 	}
 	if (event->scope.kind == VMF_SCOPE_REPEAT_BODY &&
 		event->kind == VMF_EVENT_GROUP_BEGIN) {
-		auto *path = static_cast<vmf_repeat_occurrence *>(grow(out,
-			c->path, c->path_count, &c->path_capacity,
-			c->path_count + 1, SIZE_MAX, sizeof(*c->path)));
-
+		void *path;
+		if (out->allocator.allocate)
+			path = grow(out, c->path, c->path_count,
+				&c->path_capacity, c->path_count + 1,
+				SIZE_MAX, sizeof(*c->path));
+		else {
+			path = allocate(out, c->path_count + 1,
+				sizeof(*c->path));
+			if (path && c->path_count)
+				std::memcpy(path, c->path,
+					c->path_count * sizeof(*c->path));
+		}
 		if (!path)
 			return false;
-		c->path = path;
-		path[c->path_count++] = {event->scope.id, event->occurrence};
-		c->path_copy = nullptr;
+		c->path = static_cast<vmf_repeat_occurrence *>(path);
+		c->path[c->path_count++] = {event->scope.id, event->occurrence};
+		c->path_copy = out->allocator.allocate ? nullptr : c->path;
 	}
 	if (event->kind == VMF_EVENT_FIELD)
 		return collect_field(c, event);
@@ -374,7 +444,8 @@ static bool collect(collector *c, vmf_event *event)
 	if (event->scope.kind == VMF_SCOPE_REPEAT_BODY &&
 		event->kind == VMF_EVENT_GROUP_END) {
 		--c->path_count;
-		c->path_copy = nullptr;
+		c->path_copy = c->path_count && !out->allocator.allocate ?
+			c->path : nullptr;
 	}
 	if (event->kind == VMF_EVENT_MESSAGE_END)
 		c->descriptor = SIZE_MAX;
@@ -389,7 +460,8 @@ static vmf_status fail(vmf_decode_error *error, vmf_status status)
 
 static vmf_status decode(vmf_decoder *decoder, const uint8_t *data,
 	size_t size, const vmf_decode_limits *limits, vmf_decoded_pdu **result,
-	vmf_decode_error *error, bool envelope_only)
+	vmf_decode_error *error, bool envelope_only, void *storage = nullptr,
+	size_t capacity = 0)
 {
 	vmf_decode_error local = {};
 
@@ -399,19 +471,36 @@ static vmf_status decode(vmf_decoder *decoder, const uint8_t *data,
 	if (result)
 		*result = nullptr;
 	if (!decoder || (!data && size) || !limits || !result ||
-		!limits->max_events || !limits->max_working_bytes)
+		!limits->max_events || !limits->max_working_bytes ||
+		reinterpret_cast<uintptr_t>(storage) %
+			alignof(std::max_align_t))
 		return fail(error, VMF_INVALID_ARGUMENT);
 	vmf_decoder_reset(decoder);
 	if (limits->max_working_bytes < sizeof(vmf_decoded_pdu))
 		return fail(error, VMF_LIMIT_EXCEEDED);
-	vmf_allocator allocator = decoder->config.allocator;
-	auto *out = static_cast<vmf_decoded_pdu *>(
-		allocator.allocate(allocator.user, sizeof(vmf_decoded_pdu)));
-
-	if (!out)
-		return fail(error, VMF_OUT_OF_MEMORY);
-	*out = {};
-	out->allocator = allocator;
+	auto *out = static_cast<vmf_decoded_pdu *>(storage);
+	if (out) {
+		if (capacity > limits->max_working_bytes)
+			capacity = limits->max_working_bytes;
+		size_t end = capacity - capacity % alignof(vmf_decoded_event);
+		if (end < sizeof(*out)) {
+			bool short_block = capacity < limits->max_working_bytes;
+			return fail(error, short_block ? VMF_BUFFER_TOO_SMALL :
+				VMF_LIMIT_EXCEEDED);
+		}
+		*out = {};
+		out->capacity = capacity;
+		out->events = reinterpret_cast<vmf_decoded_event *>(
+			static_cast<uint8_t *>(storage) + end);
+	} else {
+		vmf_allocator allocator = decoder->config.allocator;
+		out = static_cast<vmf_decoded_pdu *>(
+			allocator.allocate(allocator.user, sizeof(*out)));
+		if (!out)
+			return fail(error, VMF_OUT_OF_MEMORY);
+		*out = {};
+		out->allocator = allocator;
+	}
 	out->allocated = sizeof(*out);
 	out->budget = limits->max_working_bytes;
 	out->profile = decoder->config.profile;
@@ -461,6 +550,14 @@ static vmf_status decode(vmf_decoder *decoder, const uint8_t *data,
 				release(out, c.keys[i]);
 		release(out, c.keys);
 		release(out, c.path);
+		if (storage) {
+			for (size_t i = 0; i < out->count / 2; ++i) {
+				size_t j = out->count - 1 - i;
+				vmf_decoded_event tmp = out->events[i];
+				out->events[i] = out->events[j];
+				out->events[j] = tmp;
+			}
+		}
 		*result = out;
 	}
 	vmf_decoder_reset(decoder);
@@ -486,6 +583,46 @@ vmf_status vmf_inspect_envelope(vmf_decoder *decoder, const uint8_t *data,
 	vmf_decode_error *error)
 {
 	return decode(decoder, data, size, limits, result, error, true);
+}
+
+vmf_layout vmf_decode_storage_layout(const vmf_decode_limits *limits)
+{
+	if (!limits || !limits->max_events || !limits->max_working_bytes)
+		return {};
+	return {limits->max_working_bytes, alignof(std::max_align_t)};
+}
+
+vmf_layout vmf_inspect_storage_layout(const vmf_decode_limits *limits,
+	const vmf_limits *codec_limits)
+{
+	vmf_layout layout = vmf_decode_storage_layout(limits);
+	if (!codec_limits || !codec_limits->max_header_bytes)
+		return {};
+	/* Every nonempty header allocation needs less padding than its
+	 * size. Its source objects all fit the decoder's header arena.
+	 */
+	const size_t fixed = sizeof(vmf_decoded_pdu) +
+		sizeof(vmf_decoded_event) + alignof(vmf_decoded_event);
+	if (layout.size >= fixed && codec_limits->max_header_bytes <=
+		(layout.size - fixed) / 2)
+		layout.size = fixed + 2 * codec_limits->max_header_bytes;
+	return layout;
+}
+
+vmf_status vmf_decode_pdu_into(vmf_decoder *decoder, const uint8_t *data,
+	size_t size, const vmf_decode_limits *limits, void *storage,
+	size_t capacity, vmf_decoded_pdu **result, vmf_decode_error *error)
+{
+	return decode(storage ? decoder : nullptr, data, size, limits, result,
+		error, false, storage, capacity);
+}
+
+vmf_status vmf_inspect_envelope_into(vmf_decoder *decoder, const uint8_t *data,
+	size_t size, const vmf_decode_limits *limits, void *storage,
+	size_t capacity, vmf_decoded_pdu **result, vmf_decode_error *error)
+{
+	return decode(storage ? decoder : nullptr, data, size, limits, result,
+		error, true, storage, capacity);
 }
 
 const vmf_envelope_event *vmf_decoded_pdu_envelope(
@@ -514,7 +651,7 @@ const vmf_decoded_event *vmf_decoded_pdu_events(const vmf_decoded_pdu *result,
 
 void vmf_decoded_pdu_destroy(vmf_decoded_pdu *result)
 {
-	if (!result)
+	if (!result || !result->allocator.allocate)
 		return;
 	while (result->blocks)
 		release(result, result->blocks + 1);

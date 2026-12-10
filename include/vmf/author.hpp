@@ -68,6 +68,16 @@ inline vmf_status author_workspace_encode(vmf_author_workspace *workspace,
 	return ::vmf_author_workspace_encode(workspace, envelope, fields,
 		field_count, controls, control_count, result, error);
 }
+inline vmf_status author_workspace_encode_to(vmf_author_workspace *workspace,
+	const vmf_envelope_event *envelope, const vmf_author_field *fields,
+	size_t field_count, const vmf_author_control *controls,
+	size_t control_count, vmf_author_reserve_output reserve, void *user,
+	vmf_author_result **result, vmf_author_error *error = nullptr)
+{
+	return ::vmf_author_workspace_encode_to(workspace, envelope, fields,
+		field_count, controls, control_count, reserve, user, result,
+		error);
+}
 inline void author_workspace_destroy(vmf_author_workspace *workspace)
 {
 	::vmf_author_workspace_destroy(workspace);

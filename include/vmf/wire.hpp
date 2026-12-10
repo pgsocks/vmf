@@ -103,6 +103,11 @@ using prepared_schema = ::vmf_prepared_schema;
 using event_action = ::vmf_event_action;
 using measurement = ::vmf_measurement;
 
+inline layout decoder_state_layout(const limits *bounds)
+{
+	return vmf_decoder_state_layout(bounds);
+}
+
 inline vmf_limits default_limits(void)
 {
 	return ::vmf_default_limits();

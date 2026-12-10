@@ -149,6 +149,25 @@ vmf_options vmf_options_for_schemas(const vmf_schema_set *schemas)
 	return options;
 }
 
+vmf_layout vmf_decoder_state_layout(const vmf_limits *limits)
+{
+	if (!limits)
+		return {};
+	vmf_options options = {};
+	options.profile = VMF_ENVELOPE_C;
+	options.limits = *limits;
+	configuration config = {};
+	size_t payload = 0, storage = 0;
+	if (configure(&options, &config, &payload, &storage, nullptr) != VMF_OK)
+		return {};
+	const size_t align = alignof(std::max_align_t);
+	const size_t fixed = ((sizeof(vmf_decoder) + align - 1) / align +
+		(sizeof(vmf_prepared_schema) + align - 1) / align) * align;
+	if (storage > SIZE_MAX - fixed - (align - 1))
+		return {};
+	return {fixed + ((storage + align - 1) & ~(align - 1)), align};
+}
+
 vmf_status vmf_prepared_schema_create(const vmf_options *options,
 	vmf_prepared_schema **result, vmf_error *error)
 {

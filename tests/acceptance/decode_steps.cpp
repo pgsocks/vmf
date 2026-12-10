@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <cstddef>
 #include <cucumber-cpp/autodetect.hpp>
 #include <vmf/decode.h>
 #include "../unit/fixtures.hpp"
@@ -8,6 +9,7 @@ namespace
 
 struct inspection_context {
 	std::vector<uint8_t> packet;
+	alignas(std::max_align_t) uint8_t storage[4096];
 	vmf_decoder *decoder = nullptr;
 	vmf_decoded_pdu *result = nullptr;
 
@@ -37,6 +39,22 @@ WHEN("^I inspect the complete VMF envelope$")
 
 	ASSERT_EQ(VMF_OK, vmf_inspect_envelope(c->decoder, c->packet.data(),
 		c->packet.size(), &limits, &c->result, &error));
+	EXPECT_EQ(c->packet.size() - 1, error.consumed);
+}
+
+WHEN("^I inspect the envelope into my own aligned buffer$")
+{
+	cucumber::ScenarioScope<inspection_context> context;
+	auto *c = context.get();
+	auto limits = vmf_decode_default_limits();
+	limits.max_working_bytes = sizeof(c->storage);
+	vmf_decode_error error = {};
+
+	ASSERT_EQ(VMF_OK, vmf_inspect_envelope_into(c->decoder,
+		c->packet.data(), c->packet.size(), &limits, c->storage,
+		sizeof(c->storage), &c->result, &error));
+	EXPECT_EQ(static_cast<void *>(c->storage),
+		static_cast<void *>(c->result));
 	EXPECT_EQ(c->packet.size() - 1, error.consumed);
 }
 
